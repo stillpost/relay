@@ -1,0 +1,192 @@
+// Command penthouse-server runs a PHX/1 relay: account directory, prekey
+// pool, offline queue, and federation, per the Penthouse Protocol
+// specification. It never holds user private keys and never decrypts peer
+// message content.
+package main
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"flag"
+	"fmt"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"penthouse/server/internal/api"
+	"penthouse/server/internal/serverkeys"
+	"penthouse/server/internal/store"
+)
+
+func main() {
+	var (
+		addr      = flag.String("addr", ":8443", "listen address")
+		dataDir   = flag.String("data", "./data", "data directory for server keys and state")
+		baseURL   = flag.String("base-url", "", "public base URL, e.g. https://phx.example.org")
+		rpID      = flag.String("rp-id", "localhost", "WebAuthn relying-party ID")
+		origin    = flag.String("origin", "", "WebAuthn origin (default derived from base URL)")
+		certFile  = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
+		keyFile   = flag.String("tls-key", "", "TLS private key PEM")
+		plaintext = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
+	)
+	flag.Parse()
+
+	if *baseURL == "" {
+		host, port := "localhost", "8443"
+		if h, p, err := net.SplitHostPort(*addr); err == nil {
+			if h != "" {
+				host = h
+			}
+			if p != "" {
+				port = p
+			}
+		}
+		scheme := "https"
+		if *plaintext {
+			scheme = "http"
+		}
+		*baseURL = scheme + "://" + net.JoinHostPort(host, port)
+	}
+	if *origin == "" {
+		*origin = *baseURL
+	}
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+		log.Fatalf("data directory: %v", err)
+	}
+
+	now := time.Now()
+	keys, err := serverkeys.Load(*dataDir, *baseURL, 30*24*time.Hour, now)
+	if err != nil {
+		log.Fatalf("server keys: %v", err)
+	}
+	st := store.NewMemStore()
+	srv := api.New(api.Config{
+		BaseURL: *baseURL,
+		RPID:    *rpID,
+		Origin:  *origin,
+	}, st, keys)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv.StartSweeper(ctx, time.Minute)
+
+	handler := http.Server{
+		Addr:              *addr,
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	fmt.Printf("Penthouse Server (PHX/1)\n")
+	fmt.Printf("  server id:      %s\n", hex.EncodeToString(keys.ServerID))
+	fmt.Printf("  base URL:       %s\n", *baseURL)
+	fmt.Printf("  WebAuthn RP ID: %s (origin %s)\n", *rpID, *origin)
+	fmt.Printf("  endpoints:      GET %s/v1/descriptor  POST %s/v1/control\n", *baseURL, *baseURL)
+
+	errCh := make(chan error, 1)
+	go func() {
+		if *plaintext {
+			fmt.Printf("  transport:      plain HTTP (development mode)\n")
+			errCh <- handler.ListenAndServe()
+			return
+		}
+		cert, key, err := loadOrMakeCert(*dataDir, *certFile, *keyFile, *rpID)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		handler.TLSConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{*cert},
+		}
+		_ = key
+		fmt.Printf("  transport:      TLS 1.3\n")
+		errCh <- handler.ListenAndServeTLS("", "")
+	}()
+
+	go func() {
+		<-ctx.Done()
+		fmt.Printf("\nshutting down...\n")
+		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = handler.Shutdown(shCtx)
+	}()
+
+	if err := <-errCh; err != nil && err != http.ErrServerClosed {
+		log.Fatalf("serve: %v", err)
+	}
+}
+
+// loadOrMakeCert uses the provided certificate pair when given, otherwise it
+// generates or reuses a self-signed development certificate pinned to the
+// relying-party ID. Transport security is separate from the cryptographic
+// protocol identity: clients and federation peers pin the server root
+// fingerprint from the descriptor (specification §7.4), not the TLS
+// certificate.
+func loadOrMakeCert(dataDir, certFile, keyFile, rpID string) (*tls.Certificate, *ecdsa.PrivateKey, error) {
+	if certFile != "" && keyFile != "" {
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &cert, nil, nil
+	}
+	certPath := filepath.Join(dataDir, "tls-cert.pem")
+	keyPath := filepath.Join(dataDir, "tls-key.pem")
+	if _, err := os.Stat(certPath); err == nil {
+		cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &cert, nil, nil
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		return nil, nil, err
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: rpID},
+		DNSNames:     []string{rpID},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().AddDate(1, 0, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
+		return nil, nil, err
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		return nil, nil, err
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &cert, key, nil
+}
