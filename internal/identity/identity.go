@@ -1,4 +1,4 @@
-// Package identity generates the random identifiers of the PHX/1 profile
+// Package identity generates the random identifiers of the SPT/1 profile
 // (§4): 128-bit device, message, request, and prekey IDs and 192-bit
 // opaque usernames.
 package identity

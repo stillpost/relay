@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"penthouse/server/internal/api"
-	"penthouse/server/internal/cbor"
-	"penthouse/server/internal/cms"
-	"penthouse/server/internal/cryptox"
-	"penthouse/server/internal/envelope"
-	"penthouse/server/internal/identity"
-	"penthouse/server/internal/protocol"
-	"penthouse/server/internal/serverkeys"
-	"penthouse/server/internal/store"
-	"penthouse/server/internal/testkit"
+	"stillpost/server/internal/api"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cms"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/envelope"
+	"stillpost/server/internal/identity"
+	"stillpost/server/internal/protocol"
+	"stillpost/server/internal/serverkeys"
+	"stillpost/server/internal/store"
+	"stillpost/server/internal/testkit"
 )
 
 var baseTime = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)

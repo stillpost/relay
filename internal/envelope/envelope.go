@@ -1,4 +1,4 @@
-// Package envelope implements the universal PHX envelope (specification
+// Package envelope implements the universal SPT envelope (specification
 // §9): a COSE_Sign1-signed deterministic-CBOR map carrying the envelope
 // routing metadata and the DER CMS AuthEnvelopedData payload.
 //
@@ -14,9 +14,9 @@ import (
 	"errors"
 	"fmt"
 
-	"penthouse/server/internal/cbor"
-	"penthouse/server/internal/cose"
-	"penthouse/server/internal/cryptox"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
 )
 
 // Envelope classes (§9.5). Assignments are fixed.
@@ -294,7 +294,7 @@ func Open(blob []byte) (*Envelope, *cose.Sign1, error) {
 				return nil, nil, err
 			}
 		default:
-			// Unknown labels are absent from the PHX/1 registry; no label is
+			// Unknown labels are absent from the SPT/1 registry; no label is
 			// marked critical in v1, but the profile requires rejection of
 			// unknown outer labels to keep encoding deterministic.
 			return nil, nil, fmt.Errorf("envelope: unknown outer label %d", label)

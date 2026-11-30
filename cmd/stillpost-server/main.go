@@ -1,5 +1,5 @@
-// Command penthouse-server runs a PHX/1 relay: account directory, prekey
-// pool, offline queue, and federation, per the Penthouse Protocol
+// Command stillpost-server runs a SPT/1 relay: account directory, prekey
+// pool, offline queue, and federation, per the Stillpost Protocol
 // specification. It never holds user private keys and never decrypts peer
 // message content.
 package main
@@ -26,16 +26,16 @@ import (
 	"syscall"
 	"time"
 
-	"penthouse/server/internal/api"
-	"penthouse/server/internal/serverkeys"
-	"penthouse/server/internal/store"
+	"stillpost/server/internal/api"
+	"stillpost/server/internal/serverkeys"
+	"stillpost/server/internal/store"
 )
 
 func main() {
 	var (
 		addr      = flag.String("addr", ":8443", "listen address")
 		dataDir   = flag.String("data", "./data", "data directory for server keys and state")
-		baseURL   = flag.String("base-url", "", "public base URL, e.g. https://phx.example.org")
+		baseURL   = flag.String("base-url", "", "public base URL, e.g. https://spt.example.org")
 		rpID      = flag.String("rp-id", "localhost", "WebAuthn relying-party ID")
 		origin    = flag.String("origin", "", "WebAuthn origin (default derived from base URL)")
 		certFile  = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
@@ -89,7 +89,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	fmt.Printf("Penthouse Server (PHX/1)\n")
+	fmt.Printf("Stillpost Server (SPT/1)\n")
 	fmt.Printf("  server id:      %s\n", hex.EncodeToString(keys.ServerID))
 	fmt.Printf("  base URL:       %s\n", *baseURL)
 	fmt.Printf("  WebAuthn RP ID: %s (origin %s)\n", *rpID, *origin)

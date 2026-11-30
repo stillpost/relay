@@ -1,4 +1,4 @@
-// Package cryptox implements the PHX/1 cryptographic profile on top of the
+// Package cryptox implements the SPT/1 cryptographic profile on top of the
 // Go standard library: ML-DSA-87 signatures (FIPS 204), ML-KEM-1024
 // encapsulation (FIPS 203), SHA-384 fingerprints, HKDF-SHA-256 per the CMS
 // KEM profile (RFC 9936 / RFC 9629), AES-256 key wrap (RFC 3394), and
@@ -7,7 +7,7 @@
 // Wire-visible profile constants are defined here and only here. No other
 // package may hand-edit them.
 //
-// Deviation note (tracked for PHX-002/016 review): the specification forbids
+// Deviation note (tracked for SPT-002/016 review): the specification forbids
 // hand-rolled AES key wrap. The Go standard library ships no RFC 3394
 // implementation, so this package provides one that is pinned to the RFC's
 // official known-answer vectors in aeskw_test.go. Replacing it with a vetted
@@ -27,18 +27,18 @@ import (
 	"fmt"
 	"io"
 
-	"penthouse/server/internal/der"
+	"stillpost/server/internal/der"
 )
 
-// PHX/1 wire constants (specification §4.7, §7, §24).
+// SPT/1 wire constants (specification §4.7, §7, §24).
 const (
-	// ContentType is the COSE protected-header content type for every PHX
+	// ContentType is the COSE protected-header content type for every SPT
 	// envelope.
-	ContentType = "application/penthouse-phx1+cbor"
+	ContentType = "application/stillpost-spt1+cbor"
 	// ExternalAAD is the fixed COSE external AAD byte string.
-	ExternalAAD = "Penthouse PHX/1 Envelope"
+	ExternalAAD = "Stillpost SPT/1 Envelope"
 	// ConversationDomainSep is the fixed conversation-ID domain string.
-	ConversationDomainSep = "Penthouse PHX/1 conversation"
+	ConversationDomainSep = "Stillpost SPT/1 conversation"
 )
 
 // Algorithm identifiers (DER, dotted form).
@@ -137,7 +137,7 @@ func ParseMLDSASPKI(spki []byte) (*mldsa.PublicKey, error) {
 }
 
 // Sign signs msg with the empty context string mandated by RFC 9964 and
-// PHX/1 §3.3.
+// SPT/1 §3.3.
 func Sign(sk *mldsa.PrivateKey, msg []byte) ([]byte, error) {
 	return sk.Sign(nil, msg, &mldsa.Options{Context: ""})
 }
@@ -360,7 +360,7 @@ func AESKeyUnwrap(kek, wrapped []byte) ([]byte, error) {
 //	    kekLength INTEGER (1..65535),
 //	    ukm [0] EXPLICIT UserKeyingMaterial OPTIONAL }
 //
-// The PHX/1 profile omits ukm (RFC 9936: its secure use does not depend on
+// The SPT/1 profile omits ukm (RFC 9936: its secure use does not depend on
 // one).
 func KEMOtherInfo(wrapAlgID []byte, kekLength int) []byte {
 	return der.Seq(wrapAlgID, der.Int(uint64(kekLength)))

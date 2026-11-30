@@ -1,4 +1,4 @@
-// Package api implements the PHX/1 control-plane HTTP surface.
+// Package api implements the SPT/1 control-plane HTTP surface.
 //
 // Endpoints:
 //
@@ -25,7 +25,7 @@
 // UNSUPPORTED_OPERATION; the base profile advertises no extensions in the
 // descriptor.
 //
-// Draft profile constants (to be frozen in PHX-006 before production):
+// Draft profile constants (to be frozen in SPT-006 before production):
 // clock-skew window 120s, control-envelope maximum lifetime 600s, WebAuthn
 // challenge lifetime 120s, contact-bundle lifetime 600s, queue retention
 // 7 days, prekey maximum validity 14 days, replay window = queue retention
@@ -47,16 +47,16 @@ import (
 	"sync"
 	"time"
 
-	"penthouse/server/internal/cbor"
-	"penthouse/server/internal/cms"
-	"penthouse/server/internal/cose"
-	"penthouse/server/internal/cryptox"
-	"penthouse/server/internal/envelope"
-	"penthouse/server/internal/identity"
-	"penthouse/server/internal/protocol"
-	"penthouse/server/internal/serverkeys"
-	"penthouse/server/internal/store"
-	"penthouse/server/internal/webauthn"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cms"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/envelope"
+	"stillpost/server/internal/identity"
+	"stillpost/server/internal/protocol"
+	"stillpost/server/internal/serverkeys"
+	"stillpost/server/internal/store"
+	"stillpost/server/internal/webauthn"
 )
 
 // Config carries the server profile. Zero-value fields are replaced by the
@@ -121,7 +121,7 @@ func (c *Config) fill() {
 	}
 }
 
-// Server is the PHX control-plane HTTP handler.
+// Server is the SPT control-plane HTTP handler.
 type Server struct {
 	cfg     Config
 	st      store.Store

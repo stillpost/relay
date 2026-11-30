@@ -5,7 +5,7 @@ import (
 	"crypto/mlkem"
 	"testing"
 
-	"penthouse/server/internal/cryptox"
+	"stillpost/server/internal/cryptox"
 )
 
 func newRecipient(t *testing.T) (spki, ski []byte, dk *mlkem.DecapsulationKey1024) {
@@ -28,7 +28,7 @@ func TestAuthEnvelopedDataRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plaintext := []byte("PHX/1 control payload: the relay must never see this")
+	plaintext := []byte("SPT/1 control payload: the relay must never see this")
 	blob, err := Encrypt(plaintext, ski, ek)
 	if err != nil {
 		t.Fatal(err)

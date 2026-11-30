@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"penthouse/server/internal/der"
+	"stillpost/server/internal/der"
 )
 
 // RFC 3394 §4.1: wrap 128 bits of key data with a 128-bit KEK.
@@ -77,7 +77,7 @@ func TestMLDSASPKIRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg := []byte("PHX/1 profile check")
+	msg := []byte("SPT/1 profile check")
 	sig, err := Sign(sk, msg)
 	if err != nil {
 		t.Fatal(err)

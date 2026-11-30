@@ -1,4 +1,4 @@
-// Package cms implements the PHX/1 CMS payload profile: AuthEnvelopedData
+// Package cms implements the SPT/1 CMS payload profile: AuthEnvelopedData
 // (RFC 5083) with AES-256-GCM content encryption (RFC 5084) and a single
 // ML-KEM-1024 recipient carried in KEMRecipientInfo (RFC 9629) using the
 // ML-KEM conventions of RFC 9936.
@@ -19,7 +19,7 @@
 //
 // authAttrs and unauthAttrs are omitted (the AEAD tag in mac is the only
 // integrity mechanism, per RFC 5083). Per-recipient SKI is the SHA-384
-// fingerprint of the recipient SPKI, per the PHX/1 profile.
+// fingerprint of the recipient SPKI, per the SPT/1 profile.
 package cms
 
 import (
@@ -29,8 +29,8 @@ import (
 	"fmt"
 	"io"
 
-	"penthouse/server/internal/cryptox"
-	"penthouse/server/internal/der"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/der"
 )
 
 const (
@@ -172,7 +172,7 @@ func parseRecipientsAndContent(kids []der.Node) (nonce, ct, mac []byte, k *parse
 		return nil, nil, nil, nil, err
 	}
 	if len(ris) != 1 {
-		return nil, nil, nil, nil, errors.New("cms: exactly one recipient is permitted in the PHX/1 profile")
+		return nil, nil, nil, nil, errors.New("cms: exactly one recipient is permitted in the SPT/1 profile")
 	}
 	if ris[0].Class != 2 || ris[0].Tag != 4 || !ris[0].Constructed {
 		return nil, nil, nil, nil, errors.New("cms: recipient must be an OtherRecipientInfo [4]")
@@ -256,7 +256,7 @@ func parseRecipientsAndContent(kids []der.Node) (nonce, ct, mac []byte, k *parse
 	if len(gcmKids) == 2 {
 		icv, err := gcmKids[1].Uint()
 		if err != nil || icv != tagSz {
-			return nil, nil, nil, nil, errors.New("cms: aes-ICVlen must be 16 in the PHX/1 profile")
+			return nil, nil, nil, nil, errors.New("cms: aes-ICVlen must be 16 in the SPT/1 profile")
 		}
 	} else {
 		return nil, nil, nil, nil, errors.New("cms: aes-ICVlen must be explicit (16), not the DEFAULT")
