@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"stillpost/server/internal/api"
+	"stillpost/server/internal/ice"
 	"stillpost/server/internal/serverkeys"
 	"stillpost/server/internal/store"
 )
@@ -43,6 +45,8 @@ func main() {
 		keyFile   = flag.String("tls-key", "", "TLS private key PEM")
 		plaintext = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
 		storeKind = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
+		turnOn    = flag.Bool("turn", true, "run the STUN/TURN service for calls on the same port over UDP")
+		turnIP    = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
 	)
 	flag.Parse()
 
@@ -88,11 +92,34 @@ func main() {
 	default:
 		log.Fatalf("unknown -store %q", *storeKind)
 	}
-	srv := api.New(api.Config{
+	cfg := api.Config{
 		BaseURL: *baseURL,
 		RPID:    *rpID,
 		Origins: strings.Split(*origin, ","),
-	}, st, keys)
+	}
+	if *turnOn {
+		host, _, _ := net.SplitHostPort(*addr)
+		ip := *turnIP
+		if ip == "" {
+			ip = host
+			if ip == "" || ip == "localhost" || ip == "0.0.0.0" {
+				ip = "127.0.0.1"
+			}
+		}
+		advertise := ip
+		if u, err := url.Parse(*baseURL); err == nil && u.Hostname() != "" {
+			advertise = u.Hostname()
+		}
+		svc, err := ice.Start(*addr, ip, *rpID, advertise)
+		if err != nil {
+			log.Fatalf("turn: %v", err)
+		}
+		defer svc.Close()
+		cfg.ICE = svc
+		cfg.ICEURLs = svc.URLs
+		fmt.Printf("  calls:          %s\n", strings.Join(svc.URLs, "  "))
+	}
+	srv := api.New(cfg, st, keys)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

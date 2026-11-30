@@ -83,6 +83,12 @@ type Config struct {
 	QueueMaxBytes int64         // per recipient device
 	CallSignalTTL time.Duration // queue lifetime cap for CALL_SIGNAL (§16.1)
 	TransferQuota int64         // live attachment bytes per account (§14.5)
+	// ICE issues STUN/TURN servers and credentials for calls (§16.7); nil
+	// when this relay offers none.
+	ICE interface {
+		Credentials(ttl time.Duration) (string, string, error)
+	}
+	ICEURLs []string
 
 	RequireUserVerification bool
 	RateMax                 int
@@ -359,6 +365,8 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handleTransferPut(req, body, now)
 	case protocol.OpTransferGet:
 		return s.handleTransferGet(body)
+	case protocol.OpICEServers:
+		return s.handleICEServers()
 	case protocol.OpSubscribe:
 		if req.stream == nil {
 			return protocol.StatusUnsupportedOperation, nil // stream only
@@ -737,6 +745,25 @@ func (s *Server) lookupBundle(acct *store.Account, now time.Time) (uint64, *cbor
 		return protocol.StatusInternalError, nil
 	}
 	return protocol.StatusOK, resp
+}
+
+// handleICEServers returns this relay's STUN/TURN URLs with short-lived
+// TURN credentials: {0: [{0: [urls], 1: username, 2: credential}], 1: ttl}.
+func (s *Server) handleICEServers() (uint64, *cbor.Map) {
+	if s.cfg.ICE == nil || len(s.cfg.ICEURLs) == 0 {
+		return protocol.StatusUnsupportedOperation, nil
+	}
+	const ttl = 12 * time.Hour
+	user, cred, err := s.cfg.ICE.Credentials(ttl)
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	urls := make([]any, 0, len(s.cfg.ICEURLs))
+	for _, u := range s.cfg.ICEURLs {
+		urls = append(urls, u)
+	}
+	entry := cbor.NewMap(cbor.KV{Key: uint64(0), Val: urls}, cbor.KV{Key: uint64(1), Val: user}, cbor.KV{Key: uint64(2), Val: cred})
+	return protocol.StatusOK, cbor.NewMap(cbor.KV{Key: uint64(0), Val: []any{entry}}, cbor.KV{Key: uint64(1), Val: uint64(ttl.Seconds())})
 }
 
 // handleProfilePublish validates and stores a profile record (§31.6). Any
