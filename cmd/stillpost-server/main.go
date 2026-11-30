@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,7 +38,7 @@ func main() {
 		dataDir   = flag.String("data", "./data", "data directory for server keys and state")
 		baseURL   = flag.String("base-url", "", "public base URL, e.g. https://spt.example.org")
 		rpID      = flag.String("rp-id", "localhost", "WebAuthn relying-party ID")
-		origin    = flag.String("origin", "", "WebAuthn origin (default derived from base URL)")
+		origin    = flag.String("origin", "", "comma-separated allowed WebAuthn client-app origins (default: base URL)")
 		certFile  = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
 		keyFile   = flag.String("tls-key", "", "TLS private key PEM")
 		plaintext = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
@@ -76,7 +77,7 @@ func main() {
 	srv := api.New(api.Config{
 		BaseURL: *baseURL,
 		RPID:    *rpID,
-		Origin:  *origin,
+		Origins: strings.Split(*origin, ","),
 	}, st, keys)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

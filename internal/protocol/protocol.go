@@ -126,6 +126,7 @@ const (
 	StatusUnsupportedOperation  uint64 = 18
 	StatusRateLimited           uint64 = 19
 	StatusInternalError         uint64 = 20
+	StatusUsernameUnavailable   uint64 = 21
 )
 
 // StatusName maps a status to its specification name.
@@ -169,6 +170,8 @@ func StatusName(s uint64) string {
 		return "UNSUPPORTED_VERSION"
 	case StatusUnsupportedOperation:
 		return "UNSUPPORTED_OPERATION"
+	case StatusUsernameUnavailable:
+		return "USERNAME_UNAVAILABLE"
 	case StatusRateLimited:
 		return "RATE_LIMITED"
 	case StatusInternalError:
@@ -700,32 +703,88 @@ func ParseFetch(m *cbor.Map) (uint64, error) {
 	return cbor.AsUint(v)
 }
 
-// EncodeFetchResponse builds a fetch response carrying queued envelopes.
-func EncodeFetchResponse(envelopes [][]byte) (*cbor.Map, error) {
-	arr := make([]any, 0, len(envelopes))
-	for _, e := range envelopes {
-		arr = append(arr, e)
+// FetchItem is one queued delivery. Alongside the original signed envelope
+// the relay supplies the sender's public bundle — relay username, account
+// root, root-signed manifest, and device signing key — so a recipient can
+// verify a first message from a sender it has never looked up. The
+// recipient re-derives the account ID from the root and checks the
+// manifest signature itself; the relay cannot forge a sender, though (as
+// with any directory result) it could substitute a different account,
+// which contact verification exposes (§6.2).
+//
+// Item map: {0: envelope, 1: sender username, 2: sender root SPKI,
+// 3: sender manifest COSE, 4: sender device signing SPKI}.
+type FetchItem struct {
+	Envelope      []byte
+	SenderUser    string
+	SenderRoot    []byte
+	SenderMF      []byte
+	SenderSigning []byte
+}
+
+// EncodeFetchResponse builds a fetch response carrying queued deliveries.
+func EncodeFetchResponse(items []*FetchItem) (*cbor.Map, error) {
+	arr := make([]any, 0, len(items))
+	for _, it := range items {
+		arr = append(arr, cbor.NewMap(
+			cbor.KV{Key: uint64(0), Val: it.Envelope},
+			cbor.KV{Key: uint64(1), Val: it.SenderUser},
+			cbor.KV{Key: uint64(2), Val: it.SenderRoot},
+			cbor.KV{Key: uint64(3), Val: it.SenderMF},
+			cbor.KV{Key: uint64(4), Val: it.SenderSigning},
+		))
 	}
 	return cbor.NewMap(cbor.KV{Key: uint64(0), Val: arr}), nil
 }
 
-// ParseFetchResponse decodes a fetch response body.
-func ParseFetchResponse(m *cbor.Map) ([][]byte, error) {
+// ParseFetchItems decodes a fetch response body.
+func ParseFetchItems(m *cbor.Map) ([]*FetchItem, error) {
 	v, ok := m.GetUint(0)
 	if !ok {
-		return nil, errors.New("protocol: fetch response missing envelopes")
+		return nil, errors.New("protocol: fetch response missing items")
 	}
 	arr, err := cbor.AsArray(v)
 	if err != nil {
 		return nil, err
 	}
-	var out [][]byte
+	var out []*FetchItem
 	for _, e := range arr {
-		b, err := cbor.AsBytes(e)
+		em, err := cbor.AsMap(e)
 		if err != nil {
-			return nil, errors.New("protocol: queued items must be byte strings")
+			return nil, errors.New("protocol: queued items must be maps")
 		}
-		out = append(out, b)
+		it := &FetchItem{}
+		if it.Envelope, err = emGetBytes(em, 0); err != nil {
+			return nil, err
+		}
+		if uv, ok := em.GetUint(1); ok {
+			if it.SenderUser, err = cbor.AsText(uv); err != nil {
+				return nil, err
+			}
+		}
+		if it.SenderRoot, err = emGetBytes(em, 2); err != nil {
+			return nil, err
+		}
+		if it.SenderMF, err = emGetBytes(em, 3); err != nil {
+			return nil, err
+		}
+		if it.SenderSigning, err = emGetBytes(em, 4); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+// ParseFetchResponse returns only the envelopes of a fetch response.
+func ParseFetchResponse(m *cbor.Map) ([][]byte, error) {
+	items, err := ParseFetchItems(m)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]byte, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.Envelope)
 	}
 	return out, nil
 }
@@ -780,20 +839,35 @@ func ParseAckResponse(m *cbor.Map) (uint64, error) { return emGetUint(m, 0) }
 // encrypt its response (the requester is otherwise unknown to the
 // directory). Trusting it only for response encryption is safe: a wrong
 // SPKI merely renders the response unreadable to the requester.
-func EncodeAuthChallenge(encryptionSPKI []byte) (*cbor.Map, error) {
+//
+// An unregistered device may also name the handle it intends to register
+// (label 1) so the relay can refuse a taken handle before a passkey is
+// created. This is an availability check, not a reservation; registration
+// re-checks atomically.
+func EncodeAuthChallenge(encryptionSPKI []byte, wantedHandle string) (*cbor.Map, error) {
 	pairs := []cbor.KV{}
 	if encryptionSPKI != nil {
 		pairs = append(pairs, cbor.KV{Key: uint64(0), Val: encryptionSPKI})
+	}
+	if wantedHandle != "" {
+		pairs = append(pairs, cbor.KV{Key: uint64(1), Val: wantedHandle})
 	}
 	return cbor.NewMap(pairs...), nil
 }
 
 // ParseAuthChallenge decodes an authentication-challenge body.
-func ParseAuthChallenge(m *cbor.Map) (encryptionSPKI []byte, err error) {
+func ParseAuthChallenge(m *cbor.Map) (encryptionSPKI []byte, wantedHandle string, err error) {
 	if v, ok := m.GetUint(0); ok {
-		return cbor.AsBytes(v)
+		if encryptionSPKI, err = cbor.AsBytes(v); err != nil {
+			return nil, "", err
+		}
 	}
-	return nil, nil
+	if v, ok := m.GetUint(1); ok {
+		if wantedHandle, err = cbor.AsText(v); err != nil {
+			return nil, "", err
+		}
+	}
+	return encryptionSPKI, wantedHandle, nil
 }
 
 // EncodeAuthChallengeResponse builds the challenge response body.
