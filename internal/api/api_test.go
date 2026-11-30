@@ -119,7 +119,13 @@ func (h *harness) Do(id *testkit.Identity, op uint64, body *cbor.Map) (uint64, *
 // returns the allocated username and the retained credential key.
 func (h *harness) register(id *testkit.Identity, prekeys int) (username string, cred *ecdsa.PrivateKey, credID []byte) {
 	h.t.Helper()
-	chBody, err := protocol.EncodeAuthChallenge(id.EncryptionSPKI)
+	return h.registerAs(id, prekeys, "")
+}
+
+// registerAs registers with a chosen handle ("" = private random alias).
+func (h *harness) registerAs(id *testkit.Identity, prekeys int, handle string) (username string, cred *ecdsa.PrivateKey, credID []byte) {
+	h.t.Helper()
+	chBody, err := protocol.EncodeAuthChallenge(id.EncryptionSPKI, handle)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -148,6 +154,7 @@ func (h *harness) register(id *testkit.Identity, prekeys int) (username string, 
 		prekeyRecs = append(prekeyRecs, rec)
 	}
 	reg, err := protocol.EncodeRegister(&protocol.RegisterRequest{
+		Username:       handle,
 		RootSPKI:       id.RootSPKI,
 		DeviceID:       id.DeviceID,
 		SigningSPKI:    id.SigningSPKI,
@@ -587,5 +594,130 @@ func TestReservedFederationClassFailsClosed(t *testing.T) {
 	}
 	if len(respBlob) > len("framing error\n") {
 		t.Fatalf("unexpected body for framing rejection: %q", respBlob)
+	}
+}
+
+// TestFetchCarriesSenderBundle: a recipient that has never looked the
+// sender up can verify a first message from the bundle in the fetch item.
+func TestFetchCarriesSenderBundle(t *testing.T) {
+	h := newHarness(t)
+	ida, _ := testkit.NewIdentity()
+	idb, _ := testkit.NewIdentity()
+	userA, _, _ := h.register(ida, 1)
+	userB, _, _ := h.register(idb, 1)
+	lookup, _ := protocol.EncodeLookup(userB)
+	_, body := h.Do(ida, protocol.OpLookup, lookup)
+	entry := lookupEntry(t, body)
+	h.sendText(ida, idb.AccountID, idb.DeviceID, nil, entry.PrekeySPKI, "first contact")
+
+	fetch, _ := protocol.EncodeFetch(0)
+	status, body := h.Do(idb, protocol.OpFetch, fetch)
+	if status != protocol.StatusOK {
+		t.Fatalf("fetch: %s", protocol.StatusName(status))
+	}
+	items, err := protocol.ParseFetchItems(body)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items: %d %v", len(items), err)
+	}
+	it := items[0]
+	if it.SenderUser != userA || !bytes.Equal(it.SenderRoot, ida.RootSPKI) || !bytes.Equal(it.SenderSigning, ida.SigningSPKI) {
+		t.Fatal("sender bundle does not describe the sender")
+	}
+	// Recipient-side chain: account ID from root, manifest root-signed and
+	// binding the signing key, envelope signed by that key.
+	if !bytes.Equal(cryptox.AccountID(it.SenderRoot), ida.AccountID) {
+		t.Fatal("bundle root does not derive the sender account ID")
+	}
+	if _, _, err := testkit.OpenPeerMessage(it.Envelope, idb, it.SenderSigning); err != nil {
+		t.Fatalf("first-contact message failed verification: %v", err)
+	}
+}
+
+func TestCORSPreflight(t *testing.T) {
+	h := newHarness(t)
+	req, _ := http.NewRequest(http.MethodOptions, h.ts.URL+"/v1/control", nil)
+	req.Header.Set("Origin", "http://localhost:5173")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("preflight: %d %q", resp.StatusCode, resp.Header.Get("Access-Control-Allow-Origin"))
+	}
+}
+
+// challengeStatus requests an unregistered challenge naming a handle and
+// returns the semantic status.
+func (h *harness) challengeStatus(handle string) uint64 {
+	h.t.Helper()
+	id, _ := testkit.NewIdentity()
+	body, _ := protocol.EncodeAuthChallenge(id.EncryptionSPKI, handle)
+	status, _ := h.Do(id, protocol.OpAuthChallenge, body)
+	return status
+}
+
+func TestChosenHandles(t *testing.T) {
+	h := newHarness(t)
+	ida, _ := testkit.NewIdentity()
+	idb, _ := testkit.NewIdentity()
+
+	user, _, _ := h.registerAs(ida, 1, "Rajdeep.M")
+	if user != "rajdeep.m" {
+		t.Fatalf("handle not normalised to lowercase: %q", user)
+	}
+	// A private random alias is still allocated when no handle is given.
+	if rnd, _, _ := h.register(idb, 1); len(rnd) != 39 {
+		t.Fatalf("random alias has length %d, want 39", len(rnd))
+	}
+
+	// Taken handles are refused at challenge time, before any passkey.
+	if st := h.challengeStatus("RAJDEEP.M"); st != protocol.StatusUsernameUnavailable {
+		t.Fatalf("taken handle at challenge: %s", protocol.StatusName(st))
+	}
+	if st := h.challengeStatus("free-name"); st != protocol.StatusOK {
+		t.Fatalf("free handle at challenge: %s", protocol.StatusName(st))
+	}
+	for _, bad := range []string{"ab", "-dash", "dot.", "has space", "emoji😀", "toolong-toolong-toolong-toolong-x"} {
+		if st := h.challengeStatus(bad); st != protocol.StatusInvalidEnvelope {
+			t.Fatalf("invalid handle %q accepted at challenge: %s", bad, protocol.StatusName(st))
+		}
+	}
+
+	// Lookups are case-insensitive, by bare handle or full address.
+	for _, addr := range []string{"RAJDEEP.M", "rajdeep.m@" + h.ts.Listener.Addr().String()} {
+		l, _ := protocol.EncodeLookup(addr)
+		if st, _ := h.Do(idb, protocol.OpLookup, l); st != protocol.StatusOK {
+			t.Fatalf("lookup %q: %s", addr, protocol.StatusName(st))
+		}
+	}
+}
+
+// TestHandleRaceRejectedAtRegister: a handle that was free at challenge
+// time but taken before registration is refused atomically at register.
+func TestHandleRaceRejectedAtRegister(t *testing.T) {
+	h := newHarness(t)
+	late, _ := testkit.NewIdentity()
+	chBody, _ := protocol.EncodeAuthChallenge(late.EncryptionSPKI, "contested")
+	st, body := h.Do(late, protocol.OpAuthChallenge, chBody)
+	if st != protocol.StatusOK {
+		t.Fatalf("challenge: %s", protocol.StatusName(st))
+	}
+	challenge, _, _, _, _ := protocol.ParseAuthChallengeResponse(body)
+
+	// Someone else takes the handle in between.
+	first, _ := testkit.NewIdentity()
+	h.registerAs(first, 0, "contested")
+
+	att, cd, _, _, _ := testkit.MockRegistration("localhost", h.ts.URL, challenge)
+	manifest, _ := late.Manifest(1, h.nowSec(), 24*time.Hour)
+	reg, _ := protocol.EncodeRegister(&protocol.RegisterRequest{
+		Username: "contested", RootSPKI: late.RootSPKI, DeviceID: late.DeviceID,
+		SigningSPKI: late.SigningSPKI, EncryptionSPKI: late.EncryptionSPKI,
+		ManifestCOSE: manifest, Attestation: att, ClientDataJSON: cd,
+	})
+	if st, _ := h.Do(late, protocol.OpRegister, reg); st != protocol.StatusUsernameUnavailable {
+		t.Fatalf("raced handle at register: %s", protocol.StatusName(st))
 	}
 }

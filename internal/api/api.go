@@ -64,7 +64,8 @@ import (
 type Config struct {
 	BaseURL string
 	RPID    string
-	Origin  string
+	Origin  string   // single allowed WebAuthn origin (kept for compatibility)
+	Origins []string // allowed WebAuthn client-app origins (§8; see README)
 	Clock   store.Clock
 
 	Skew         time.Duration // permitted clock skew
@@ -119,6 +120,21 @@ func (c *Config) fill() {
 	if c.RateWindow == 0 {
 		c.RateWindow = time.Minute
 	}
+	if len(c.Origins) == 0 && c.Origin != "" {
+		c.Origins = []string{c.Origin}
+	}
+}
+
+// originAllowed reports whether a WebAuthn clientData origin is one of the
+// configured client-app origins. The passkey ceremony runs in the client
+// app's page, so the origin is the app's, not the relay's.
+func (s *Server) originAllowed(o string) bool {
+	for _, a := range s.cfg.Origins {
+		if o == a {
+			return true
+		}
+	}
+	return false
 }
 
 // Server is the SPT control-plane HTTP handler.
@@ -145,7 +161,21 @@ func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 	return s
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+// ServeHTTP adds CORS so browser clients on other origins can reach the
+// relay. A wildcard origin is safe here: there are no cookies or ambient
+// credentials — every request is a self-authenticating signed envelope.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	h.Set("Access-Control-Allow-Headers", "Content-Type")
+	h.Set("Access-Control-Max-Age", "86400")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
 
 // StartSweeper launches the background queue-expiry loop until ctx is
 // cancelled.
@@ -331,10 +361,16 @@ func (s *Server) handleUnregistered(w http.ResponseWriter, req *request, now tim
 	}
 	switch op {
 	case protocol.OpAuthChallenge:
-		ekSPKI, err := protocol.ParseAuthChallenge(opBody)
+		ekSPKI, wanted, err := protocol.ParseAuthChallenge(opBody)
 		if err != nil || ekSPKI == nil {
 			http.Error(w, "framing error", http.StatusBadRequest)
 			return
+		}
+		if wanted != "" {
+			if status := s.handleStatus(wanted); status != protocol.StatusOK {
+				s.reply(w, req.env, ekSPKI, status, nil, now)
+				return
+			}
 		}
 		status, body := s.handleAuthChallenge(ekSPKI, now)
 		s.reply(w, req.env, ekSPKI, status, body, now)
@@ -422,7 +458,7 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 		Challenge string `json:"challenge"`
 		Origin    string `json:"origin"`
 	}
-	if err := json.Unmarshal(reg.ClientDataJSON, &cd); err != nil || cd.Type != "webauthn.create" || cd.Origin != s.cfg.Origin {
+	if err := json.Unmarshal(reg.ClientDataJSON, &cd); err != nil || cd.Type != "webauthn.create" || !s.originAllowed(cd.Origin) {
 		reply(protocol.StatusPasskeyInvalid, nil)
 		return
 	}
@@ -470,12 +506,11 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 			reply(protocol.StatusInternalError, nil)
 			return
 		}
-	} else if !validUsername(username) {
-		reply(protocol.StatusInvalidEnvelope, nil)
+	} else if st := s.handleStatus(username); st != protocol.StatusOK {
+		reply(st, nil)
 		return
-	} else if _, err := s.st.AccountByUsername(username); !errors.Is(err, store.ErrNotFound) {
-		reply(protocol.StatusAccountNotFound, nil) // requested name is taken
-		return
+	} else {
+		username = strings.ToLower(username)
 	}
 
 	// Optional initial prekeys, each signed by the new device key.
@@ -556,7 +591,7 @@ func (s *Server) handleAuthAssert(req *request, body *cbor.Map, now time.Time) (
 	if err != nil {
 		return protocol.StatusInvalidEnvelope, nil
 	}
-	acct, err := s.st.AccountByUsername(asrt.Username)
+	acct, err := s.st.AccountByUsername(strings.ToLower(asrt.Username))
 	if err != nil {
 		return protocol.StatusAccountNotFound, nil
 	}
@@ -578,7 +613,7 @@ func (s *Server) handleAuthAssert(req *request, body *cbor.Map, now time.Time) (
 		Challenge string `json:"challenge"`
 		Origin    string `json:"origin"`
 	}
-	if err := json.Unmarshal(asrt.ClientDataJSON, &cd); err != nil || cd.Type != "webauthn.get" {
+	if err := json.Unmarshal(asrt.ClientDataJSON, &cd); err != nil || cd.Type != "webauthn.get" || !s.originAllowed(cd.Origin) {
 		return protocol.StatusPasskeyInvalid, nil
 	}
 	chRaw, err := base64.RawURLEncoding.DecodeString(cd.Challenge)
@@ -593,7 +628,7 @@ func (s *Server) handleAuthAssert(req *request, body *cbor.Map, now time.Time) (
 	if err != nil {
 		return protocol.StatusPasskeyInvalid, nil
 	}
-	newCount, err := webauthn.VerifyAssertion(pub, s.cfg.RPID, s.cfg.Origin, chRaw,
+	newCount, err := webauthn.VerifyAssertion(pub, s.cfg.RPID, cd.Origin, chRaw,
 		asrt.AuthenticatorData, asrt.ClientDataJSON, asrt.Signature, s.cfg.RequireUserVerification)
 	if err != nil {
 		return protocol.StatusPasskeyInvalid, nil
@@ -627,7 +662,7 @@ func (s *Server) handleLookup(req *request, body *cbor.Map, now time.Time) (uint
 		}
 		username = user
 	}
-	acct, err := s.st.AccountByUsername(username)
+	acct, err := s.st.AccountByUsername(strings.ToLower(username))
 	if err != nil {
 		return protocol.StatusAccountNotFound, nil
 	}
@@ -830,11 +865,28 @@ func (s *Server) handleFetch(req *request, body *cbor.Map) (uint64, *cbor.Map) {
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
-	var blobs [][]byte
+	out := make([]*protocol.FetchItem, 0, len(items))
 	for _, it := range items {
-		blobs = append(blobs, it.Envelope)
+		fi := &protocol.FetchItem{Envelope: it.Envelope}
+		// Attach the sender's public bundle. Senders are local accounts by
+		// the relay-local delivery rule (§19.2). Only the outer routing
+		// fields are read; the peer CMS is never touched.
+		if env, _, err := envelope.Open(it.Envelope); err == nil {
+			if acct, err := s.st.AccountByID(env.SenderAccountID); err == nil {
+				if dev, err := s.st.Device(acct.ID, env.SenderDeviceID); err == nil {
+					fi.SenderUser = acct.Username
+					fi.SenderRoot = acct.RootSPKI
+					fi.SenderMF = acct.ManifestCOSE
+					fi.SenderSigning = dev.SigningSPKI
+				}
+			}
+		}
+		if fi.SenderRoot == nil {
+			continue // sender no longer resolvable; leave queued until expiry
+		}
+		out = append(out, fi)
 	}
-	resp, err := protocol.EncodeFetchResponse(blobs)
+	resp, err := protocol.EncodeFetchResponse(out)
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
@@ -928,16 +980,34 @@ func (s *Server) reply(w http.ResponseWriter, reqEnv *envelope.Envelope, recipie
 
 // validUsername enforces the opaque-alias form: lowercase Base32, 8..39
 // characters (specification §4.5).
-func validUsername(u string) bool {
-	if len(u) < 8 || len(u) > 39 {
+// validHandle enforces the chosen-handle form (specification §4.5): 3 to
+// 32 characters of [a-z0-9._-], alphanumeric at both ends. Input is
+// compared case-insensitively; callers lowercase before storing.
+func validHandle(u string) bool {
+	u = strings.ToLower(u)
+	if len(u) < 3 || len(u) > 32 {
 		return false
 	}
-	for _, c := range u {
-		if (c < 'a' || c > 'z') && (c < '2' || c > '7') {
+	alnum := func(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') }
+	for i := 0; i < len(u); i++ {
+		c := u[i]
+		if !alnum(c) && c != '.' && c != '_' && c != '-' {
 			return false
 		}
 	}
-	return true
+	return alnum(u[0]) && alnum(u[len(u)-1])
+}
+
+// handleStatus reports whether a requested handle can be registered:
+// INVALID_ENVELOPE for a malformed handle, USERNAME_UNAVAILABLE when taken.
+func (s *Server) handleStatus(u string) uint64 {
+	if !validHandle(u) {
+		return protocol.StatusInvalidEnvelope
+	}
+	if _, err := s.st.AccountByUsername(strings.ToLower(u)); !errors.Is(err, store.ErrNotFound) {
+		return protocol.StatusUsernameUnavailable
+	}
+	return protocol.StatusOK
 }
 
 func ipOf(r *http.Request) string {
