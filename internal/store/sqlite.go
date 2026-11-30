@@ -1,0 +1,521 @@
+package store
+
+// Durable Store on SQLite (pure Go, no cgo). Suited to a single-node relay;
+// the schema keeps to portable SQL so a PostgreSQL implementation of the
+// same interface can follow (product plan §6.4).
+//
+// Deletion is meant to be real (§15.2): secure_delete overwrites freed
+// pages, so an expired queue payload or attachment chunk is not left behind
+// in the database file. Backups remain the operator's responsibility and
+// must honour the same window.
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const sqliteSchema = `
+CREATE TABLE IF NOT EXISTS accounts (
+	id BLOB PRIMARY KEY,
+	username TEXT NOT NULL UNIQUE,
+	root_spki BLOB NOT NULL,
+	manifest BLOB NOT NULL,
+	manifest_epoch INTEGER NOT NULL,
+	created INTEGER NOT NULL,
+	profile BLOB,
+	profile_seq INTEGER NOT NULL DEFAULT 0,
+	avatar BLOB
+);
+CREATE TABLE IF NOT EXISTS devices (
+	account BLOB NOT NULL,
+	device BLOB NOT NULL,
+	signing_spki BLOB NOT NULL,
+	encryption_spki BLOB NOT NULL,
+	kid BLOB NOT NULL UNIQUE,
+	status INTEGER NOT NULL,
+	added INTEGER NOT NULL,
+	PRIMARY KEY (account, device)
+);
+CREATE TABLE IF NOT EXISTS prekeys (
+	account BLOB NOT NULL,
+	device BLOB NOT NULL,
+	prekey_id BLOB NOT NULL,
+	spki BLOB NOT NULL,
+	created INTEGER NOT NULL,
+	expires INTEGER NOT NULL,
+	reserved INTEGER NOT NULL DEFAULT 0,
+	reserved_at INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (account, device, prekey_id)
+);
+CREATE INDEX IF NOT EXISTS prekeys_free ON prekeys (account, device, reserved, expires);
+CREATE TABLE IF NOT EXISTS queue (
+	seq INTEGER PRIMARY KEY AUTOINCREMENT,
+	account BLOB NOT NULL,
+	device BLOB NOT NULL,
+	message_id BLOB NOT NULL,
+	sender BLOB,
+	envelope BLOB NOT NULL,
+	queued INTEGER NOT NULL,
+	expires INTEGER NOT NULL,
+	UNIQUE (account, device, message_id)
+);
+CREATE INDEX IF NOT EXISTS queue_expiry ON queue (expires);
+CREATE TABLE IF NOT EXISTS challenges (ch BLOB PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS replay (k BLOB PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS credentials (
+	account BLOB NOT NULL,
+	id BLOB NOT NULL,
+	pem BLOB NOT NULL,
+	alg INTEGER NOT NULL,
+	sign_count INTEGER NOT NULL,
+	PRIMARY KEY (account, id)
+);
+CREATE TABLE IF NOT EXISTS transfers (
+	id BLOB PRIMARY KEY,
+	owner BLOB NOT NULL,
+	chunk_count INTEGER NOT NULL,
+	received INTEGER NOT NULL DEFAULT 0,
+	bytes INTEGER NOT NULL DEFAULT 0,
+	created INTEGER NOT NULL,
+	expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunks (
+	transfer BLOB NOT NULL,
+	idx INTEGER NOT NULL,
+	data BLOB NOT NULL,
+	PRIMARY KEY (transfer, idx)
+);
+`
+
+// SQLiteStore is the durable Store implementation.
+type SQLiteStore struct{ db *sql.DB }
+
+// OpenSQLite opens (creating if needed) the store at path.
+func OpenSQLite(path string) (*SQLiteStore, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=secure_delete(on)&_pragma=foreign_keys(on)&_pragma=synchronous(full)")
+	if err != nil {
+		return nil, err
+	}
+	// One connection serialises writers; every multi-step operation below is
+	// a single statement or a transaction, so atomicity holds.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(sqliteSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: schema: %w", err)
+	}
+	return &SQLiteStore{db: db}, nil
+}
+
+func (s *SQLiteStore) Close() error { return s.db.Close() }
+
+func ns(t time.Time) int64     { return t.UnixNano() }
+func fromNS(v int64) time.Time { return time.Unix(0, v).UTC() }
+
+func notFound(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func isConstraint(err error) bool {
+	return err != nil && (contains(err.Error(), "UNIQUE constraint") || contains(err.Error(), "PRIMARY KEY"))
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SQLiteStore) CreateAccount(a *Account, first *Device) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO accounts (id, username, root_spki, manifest, manifest_epoch, created) VALUES (?,?,?,?,?,?)`,
+		a.ID, a.Username, a.RootSPKI, a.ManifestCOSE, a.ManifestEpoch, ns(a.CreatedAt)); err != nil {
+		if isConstraint(err) {
+			return ErrExists
+		}
+		return err
+	}
+	if first != nil {
+		if err := putDevice(tx, first); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+const accountCols = `id, username, root_spki, manifest, manifest_epoch, created, profile, profile_seq, avatar`
+
+func scanAccount(row interface{ Scan(...any) error }) (*Account, error) {
+	a := &Account{}
+	var created int64
+	if err := row.Scan(&a.ID, &a.Username, &a.RootSPKI, &a.ManifestCOSE, &a.ManifestEpoch, &created, &a.ProfileCOSE, &a.ProfileSeq, &a.Avatar); err != nil {
+		return nil, notFound(err)
+	}
+	a.CreatedAt = fromNS(created)
+	return a, nil
+}
+
+func (s *SQLiteStore) AccountByID(id []byte) (*Account, error) {
+	return scanAccount(s.db.QueryRow(`SELECT `+accountCols+` FROM accounts WHERE id = ?`, id))
+}
+
+func (s *SQLiteStore) AccountByUsername(username string) (*Account, error) {
+	return scanAccount(s.db.QueryRow(`SELECT `+accountCols+` FROM accounts WHERE username = ?`, username))
+}
+
+type execer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func putDevice(x execer, d *Device) error {
+	_, err := x.Exec(`INSERT INTO devices (account, device, signing_spki, encryption_spki, kid, status, added) VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT (account, device) DO UPDATE SET signing_spki = excluded.signing_spki, encryption_spki = excluded.encryption_spki,
+		kid = excluded.kid, status = excluded.status`,
+		d.AccountID, d.DeviceID, d.SigningSPKI, d.EncryptionSPKI, d.SigningKID, uint64(d.Status), ns(d.AddedAt))
+	if isConstraint(err) {
+		return ErrExists
+	}
+	return err
+}
+
+func (s *SQLiteStore) PutDevice(d *Device) error { return putDevice(s.db, d) }
+
+func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
+	d := &Device{}
+	var st uint64
+	var added int64
+	if err := row.Scan(&d.AccountID, &d.DeviceID, &d.SigningSPKI, &d.EncryptionSPKI, &d.SigningKID, &st, &added); err != nil {
+		return nil, notFound(err)
+	}
+	d.Status = DeviceStatus(st)
+	d.AddedAt = fromNS(added)
+	return d, nil
+}
+
+const deviceCols = `account, device, signing_spki, encryption_spki, kid, status, added`
+
+func (s *SQLiteStore) Device(accountID, deviceID []byte) (*Device, error) {
+	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE account = ? AND device = ?`, accountID, deviceID))
+}
+
+func (s *SQLiteStore) DeviceByKey(kid []byte) (*Device, error) {
+	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE kid = ?`, kid))
+}
+
+func (s *SQLiteStore) Devices(accountID []byte) ([]*Device, error) {
+	rows, err := s.db.Query(`SELECT `+deviceCols+` FROM devices WHERE account = ? ORDER BY added`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Device
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) UpdateManifest(accountID []byte, manifestCOSE []byte, epoch uint64) error {
+	res, err := s.db.Exec(`UPDATE accounts SET manifest = ?, manifest_epoch = ? WHERE id = ? AND manifest_epoch <= ?`, manifestCOSE, epoch, accountID, epoch)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if _, err := s.AccountByID(accountID); err != nil {
+			return err
+		}
+		return errors.New("store: manifest epoch must not regress")
+	}
+	return nil
+}
+
+func (s *SQLiteStore) SetProfile(accountID, profileCOSE []byte, seq uint64, avatar []byte, keepAvatar bool) error {
+	q := `UPDATE accounts SET profile = ?, profile_seq = ?, avatar = ? WHERE id = ? AND profile_seq < ?`
+	args := []any{profileCOSE, seq, avatar, accountID, seq}
+	if keepAvatar {
+		q = `UPDATE accounts SET profile = ?, profile_seq = ? WHERE id = ? AND profile_seq < ?`
+		args = []any{profileCOSE, seq, accountID, seq}
+	}
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if _, err := s.AccountByID(accountID); err != nil {
+			return err
+		}
+		return ErrStale
+	}
+	return nil
+}
+
+func (s *SQLiteStore) SetDeviceStatus(accountID, deviceID []byte, st DeviceStatus) error {
+	res, err := s.db.Exec(`UPDATE devices SET status = ? WHERE account = ? AND device = ?`, uint64(st), accountID, deviceID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) AddPrekey(rec *PrekeyRec) error {
+	if len(rec.PrekeyID) != 16 {
+		return errors.New("store: prekey id must be 16 octets")
+	}
+	_, err := s.db.Exec(`INSERT INTO prekeys (account, device, prekey_id, spki, created, expires) VALUES (?,?,?,?,?,?)`,
+		rec.AccountID, rec.DeviceID, rec.PrekeyID, rec.SPKI, ns(rec.CreatedAt), ns(rec.ExpiresAt))
+	if isConstraint(err) {
+		return ErrExists
+	}
+	return err
+}
+
+// ReservePrekey reserves one free prekey in a single statement, so
+// concurrent senders can never receive the same one (§13.1).
+func (s *SQLiteStore) ReservePrekey(accountID, deviceID []byte, now time.Time) (*PrekeyRec, error) {
+	p := &PrekeyRec{Reserved: true, ReservedAt: now}
+	var created, expires int64
+	err := s.db.QueryRow(`UPDATE prekeys SET reserved = 1, reserved_at = ?
+		WHERE rowid = (SELECT rowid FROM prekeys WHERE account = ? AND device = ? AND reserved = 0 AND expires > ? ORDER BY created LIMIT 1)
+		RETURNING account, device, prekey_id, spki, created, expires`,
+		ns(now), accountID, deviceID, ns(now)).Scan(&p.AccountID, &p.DeviceID, &p.PrekeyID, &p.SPKI, &created, &expires)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	p.CreatedAt, p.ExpiresAt = fromNS(created), fromNS(expires)
+	return p, nil
+}
+
+func (s *SQLiteStore) PrekeyCount(accountID, deviceID []byte, now time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM prekeys WHERE account = ? AND device = ? AND reserved = 0 AND expires > ?`, accountID, deviceID, ns(now)).Scan(&n)
+	return n, err
+}
+
+// QueuePut is idempotent per (recipient device, message ID): a redelivery
+// replaces the entry but keeps its queue position.
+func (s *SQLiteStore) QueuePut(it *QueueItem) error {
+	_, err := s.db.Exec(`INSERT INTO queue (account, device, message_id, sender, envelope, queued, expires) VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT (account, device, message_id) DO UPDATE SET envelope = excluded.envelope, expires = excluded.expires`,
+		it.RecipientAccountID, it.RecipientDeviceID, it.MessageID, it.SenderAccountID, it.Envelope, ns(it.QueuedAt), ns(it.ExpiresAt))
+	return err
+}
+
+func (s *SQLiteStore) QueueFetch(accountID, deviceID []byte, max int, now time.Time) ([]*QueueItem, error) {
+	if max <= 0 || max > 100 {
+		max = 100
+	}
+	rows, err := s.db.Query(`SELECT message_id, sender, envelope, queued, expires FROM queue
+		WHERE account = ? AND device = ? AND expires > ? ORDER BY seq LIMIT ?`, accountID, deviceID, ns(now), max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*QueueItem
+	for rows.Next() {
+		it := &QueueItem{RecipientAccountID: accountID, RecipientDeviceID: deviceID}
+		var q, e int64
+		if err := rows.Scan(&it.MessageID, &it.SenderAccountID, &it.Envelope, &q, &e); err != nil {
+			return nil, err
+		}
+		it.QueuedAt, it.ExpiresAt = fromNS(q), fromNS(e)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) QueueAck(accountID, deviceID, messageID []byte) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM queue WHERE account = ? AND device = ? AND message_id = ?`, accountID, deviceID, messageID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (s *SQLiteStore) QueueSweep(now time.Time) (int, error) {
+	t := ns(now)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM queue WHERE expires <= ?`, t)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if _, err := tx.Exec(`DELETE FROM chunks WHERE transfer IN (SELECT id FROM transfers WHERE expires <= ?)`, t); err != nil {
+		return 0, err
+	}
+	res, err = tx.Exec(`DELETE FROM transfers WHERE expires <= ?`, t)
+	if err != nil {
+		return 0, err
+	}
+	m, _ := res.RowsAffected()
+	for _, q := range []string{
+		`DELETE FROM challenges WHERE expires <= ?`,
+		`DELETE FROM replay WHERE expires <= ?`,
+		`DELETE FROM prekeys WHERE expires <= ?`,
+	} {
+		if _, err := tx.Exec(q, t); err != nil {
+			return 0, err
+		}
+	}
+	return int(n + m), tx.Commit()
+}
+
+func (s *SQLiteStore) QueueStats(accountID, deviceID []byte, now time.Time) (int, int64, error) {
+	var n int
+	var b sql.NullInt64
+	err := s.db.QueryRow(`SELECT COUNT(*), SUM(LENGTH(envelope)) FROM queue WHERE account = ? AND device = ? AND expires > ?`, accountID, deviceID, ns(now)).Scan(&n, &b)
+	return n, b.Int64, err
+}
+
+func (s *SQLiteStore) SaveChallenge(ch []byte, expiresAt time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO challenges (ch, expires) VALUES (?, ?) ON CONFLICT (ch) DO UPDATE SET expires = excluded.expires`, ch, ns(expiresAt))
+	return err
+}
+
+// TakeChallenge consumes a challenge exactly once.
+func (s *SQLiteStore) TakeChallenge(ch []byte, now time.Time) (bool, error) {
+	var exp int64
+	err := s.db.QueryRow(`DELETE FROM challenges WHERE ch = ? RETURNING expires`, ch).Scan(&exp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return ns(now) < exp, nil
+}
+
+// Seen records key and reports whether it was already live, atomically.
+func (s *SQLiteStore) Seen(key []byte, window time.Duration, now time.Time) bool {
+	t := ns(now)
+	// Insert, or revive an expired record; a live record leaves no rows
+	// changed, which is the "seen" case.
+	res, err := s.db.Exec(`INSERT INTO replay (k, expires) VALUES (?, ?)
+		ON CONFLICT (k) DO UPDATE SET expires = excluded.expires WHERE replay.expires <= ?`, key, ns(now.Add(window)), t)
+	if err != nil {
+		return true // fail closed: treat as a replay
+	}
+	n, _ := res.RowsAffected()
+	return n == 0
+}
+
+func (s *SQLiteStore) CredentialPut(accountID []byte, c *Credential) error {
+	_, err := s.db.Exec(`INSERT INTO credentials (account, id, pem, alg, sign_count) VALUES (?,?,?,?,?)`, accountID, c.ID, c.PublicKeyPEM, c.Alg, c.SignCount)
+	if isConstraint(err) {
+		return ErrExists
+	}
+	return err
+}
+
+func (s *SQLiteStore) Credentials(accountID []byte) ([]*Credential, error) {
+	rows, err := s.db.Query(`SELECT id, pem, alg, sign_count FROM credentials WHERE account = ?`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Credential{}
+	for rows.Next() {
+		c := &Credential{}
+		if err := rows.Scan(&c.ID, &c.PublicKeyPEM, &c.Alg, &c.SignCount); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) UpdateSignCount(accountID, credentialID []byte, count uint32) error {
+	res, err := s.db.Exec(`UPDATE credentials SET sign_count = ? WHERE account = ? AND id = ?`, count, accountID, credentialID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) TransferCreate(t *Transfer) error {
+	_, err := s.db.Exec(`INSERT INTO transfers (id, owner, chunk_count, created, expires) VALUES (?,?,?,?,?)`,
+		t.ID, t.Owner, t.ChunkCount, ns(t.CreatedAt), ns(t.ExpiresAt))
+	if isConstraint(err) {
+		return ErrExists
+	}
+	return err
+}
+
+func (s *SQLiteStore) Transfer(id []byte) (*Transfer, error) {
+	t := &Transfer{}
+	var c, e int64
+	err := s.db.QueryRow(`SELECT id, owner, chunk_count, received, bytes, created, expires FROM transfers WHERE id = ?`, id).
+		Scan(&t.ID, &t.Owner, &t.ChunkCount, &t.Received, &t.Bytes, &c, &e)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	t.CreatedAt, t.ExpiresAt = fromNS(c), fromNS(e)
+	return t, nil
+}
+
+func (s *SQLiteStore) ChunkPut(id []byte, index uint32, data []byte) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var count uint32
+	if err := tx.QueryRow(`SELECT chunk_count FROM transfers WHERE id = ?`, id).Scan(&count); err != nil {
+		return notFound(err)
+	}
+	if index >= count {
+		return errors.New("store: chunk index out of range")
+	}
+	if _, err := tx.Exec(`INSERT INTO chunks (transfer, idx, data) VALUES (?,?,?)`, id, index, data); err != nil {
+		if isConstraint(err) {
+			return ErrExists
+		}
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE transfers SET received = received + 1, bytes = bytes + ? WHERE id = ?`, len(data), id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) Chunk(id []byte, index uint32) ([]byte, error) {
+	var b []byte
+	err := s.db.QueryRow(`SELECT data FROM chunks WHERE transfer = ? AND idx = ?`, id, index).Scan(&b)
+	return b, notFound(err)
+}
+
+func (s *SQLiteStore) TransferUsage(owner []byte, now time.Time) (int64, error) {
+	var b sql.NullInt64
+	err := s.db.QueryRow(`SELECT SUM(bytes) FROM transfers WHERE owner = ? AND expires > ?`, owner, ns(now)).Scan(&b)
+	return b.Int64, err
+}
+
+var _ Store = (*SQLiteStore)(nil)
+var _ Store = (*MemStore)(nil)

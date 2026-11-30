@@ -77,6 +77,7 @@ const (
 	OpAck           uint64 = 6
 	OpAuthChallenge uint64 = 7
 	OpAuthAssert    uint64 = 8
+	OpSubscribe     uint64 = 11 // stream only (§15.6)
 
 	// ExtensionBase is the first operation code available to registered
 	// control extensions.
@@ -128,6 +129,7 @@ const (
 	StatusInternalError         uint64 = 20
 	StatusUsernameUnavailable   uint64 = 21
 	StatusProfileRejected       uint64 = 22
+	StatusQueueFull             uint64 = 23
 )
 
 // StatusName maps a status to its specification name.
@@ -171,6 +173,8 @@ func StatusName(s uint64) string {
 		return "UNSUPPORTED_VERSION"
 	case StatusUnsupportedOperation:
 		return "UNSUPPORTED_OPERATION"
+	case StatusQueueFull:
+		return "QUEUE_FULL"
 	case StatusProfileRejected:
 		return "PROFILE_REJECTED"
 	case StatusUsernameUnavailable:
