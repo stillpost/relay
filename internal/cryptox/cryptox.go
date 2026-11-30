@@ -37,6 +37,8 @@ const (
 	ContentType = "application/stillpost-spt1+cbor"
 	// ExternalAAD is the fixed COSE external AAD byte string.
 	ExternalAAD = "Stillpost SPT/1 Envelope"
+	// ProfileAAD is the external AAD for account profile records (§31.2).
+	ProfileAAD = "Stillpost SPT/1 profile"
 	// ConversationDomainSep is the fixed conversation-ID domain string.
 	ConversationDomainSep = "Stillpost SPT/1 conversation"
 )

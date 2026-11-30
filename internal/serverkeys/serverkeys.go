@@ -133,6 +133,8 @@ func Load(dataDir, baseURL string, lifetime time.Duration, now time.Time) (*Keys
 		ExpiresAt:             uint64(now.Add(lifetime).Unix()),
 		BaseURL:               baseURL,
 		Extensions:            nil, // base profile ships no extensions (§30)
+		// This relay accepts every well-formed extension profile key (§31.5).
+		Profile: &protocol.ProfilePolicy{AnyKey: true, MaxBytes: 8192},
 	}
 	payload, err := protocol.EncodeDescriptor(k.Descriptor)
 	if err != nil {

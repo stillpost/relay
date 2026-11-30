@@ -127,6 +127,7 @@ const (
 	StatusRateLimited           uint64 = 19
 	StatusInternalError         uint64 = 20
 	StatusUsernameUnavailable   uint64 = 21
+	StatusProfileRejected       uint64 = 22
 )
 
 // StatusName maps a status to its specification name.
@@ -170,6 +171,8 @@ func StatusName(s uint64) string {
 		return "UNSUPPORTED_VERSION"
 	case StatusUnsupportedOperation:
 		return "UNSUPPORTED_OPERATION"
+	case StatusProfileRejected:
+		return "PROFILE_REJECTED"
 	case StatusUsernameUnavailable:
 		return "USERNAME_UNAVAILABLE"
 	case StatusRateLimited:
@@ -391,7 +394,7 @@ type ContactEntry struct {
 // descriptorCOSE is the recipient home server's signed descriptor so the
 // requesting client can pin the remote root (specification §6.1).
 func EncodeLookupResponse(accountID, rootSPKI, manifestCOSE, serverID, descriptorCOSE []byte,
-	entries []*ContactEntry, createdAt, expiresAt uint64) (*cbor.Map, error) {
+	entries []*ContactEntry, createdAt, expiresAt uint64, profileCOSE []byte) (*cbor.Map, error) {
 	devs := make([]any, 0, len(entries))
 	for _, c := range entries {
 		pairs := []cbor.KV{
@@ -407,16 +410,20 @@ func EncodeLookupResponse(accountID, rootSPKI, manifestCOSE, serverID, descripto
 		}
 		devs = append(devs, cbor.NewMap(pairs...))
 	}
-	return cbor.NewMap(
-		cbor.KV{Key: uint64(0), Val: accountID},
-		cbor.KV{Key: uint64(1), Val: rootSPKI},
-		cbor.KV{Key: uint64(2), Val: manifestCOSE},
-		cbor.KV{Key: uint64(3), Val: devs},
-		cbor.KV{Key: uint64(4), Val: serverID},
-		cbor.KV{Key: uint64(5), Val: createdAt},
-		cbor.KV{Key: uint64(6), Val: expiresAt},
-		cbor.KV{Key: uint64(7), Val: descriptorCOSE},
-	), nil
+	pairs := []cbor.KV{
+		{Key: uint64(0), Val: accountID},
+		{Key: uint64(1), Val: rootSPKI},
+		{Key: uint64(2), Val: manifestCOSE},
+		{Key: uint64(3), Val: devs},
+		{Key: uint64(4), Val: serverID},
+		{Key: uint64(5), Val: createdAt},
+		{Key: uint64(6), Val: expiresAt},
+		{Key: uint64(7), Val: descriptorCOSE},
+	}
+	if profileCOSE != nil {
+		pairs = append(pairs, cbor.KV{Key: uint64(8), Val: profileCOSE})
+	}
+	return cbor.NewMap(pairs...), nil
 }
 
 // ParseLookupResponse decodes a contact bundle.
@@ -720,19 +727,24 @@ type FetchItem struct {
 	SenderRoot    []byte
 	SenderMF      []byte
 	SenderSigning []byte
+	SenderProfile []byte // optional account-root-signed profile (§31.6)
 }
 
 // EncodeFetchResponse builds a fetch response carrying queued deliveries.
 func EncodeFetchResponse(items []*FetchItem) (*cbor.Map, error) {
 	arr := make([]any, 0, len(items))
 	for _, it := range items {
-		arr = append(arr, cbor.NewMap(
-			cbor.KV{Key: uint64(0), Val: it.Envelope},
-			cbor.KV{Key: uint64(1), Val: it.SenderUser},
-			cbor.KV{Key: uint64(2), Val: it.SenderRoot},
-			cbor.KV{Key: uint64(3), Val: it.SenderMF},
-			cbor.KV{Key: uint64(4), Val: it.SenderSigning},
-		))
+		pairs := []cbor.KV{
+			{Key: uint64(0), Val: it.Envelope},
+			{Key: uint64(1), Val: it.SenderUser},
+			{Key: uint64(2), Val: it.SenderRoot},
+			{Key: uint64(3), Val: it.SenderMF},
+			{Key: uint64(4), Val: it.SenderSigning},
+		}
+		if it.SenderProfile != nil {
+			pairs = append(pairs, cbor.KV{Key: uint64(5), Val: it.SenderProfile})
+		}
+		arr = append(arr, cbor.NewMap(pairs...))
 	}
 	return cbor.NewMap(cbor.KV{Key: uint64(0), Val: arr}), nil
 }
@@ -770,6 +782,11 @@ func ParseFetchItems(m *cbor.Map) ([]*FetchItem, error) {
 		}
 		if it.SenderSigning, err = emGetBytes(em, 4); err != nil {
 			return nil, err
+		}
+		if pv, ok := em.GetUint(5); ok {
+			if it.SenderProfile, err = cbor.AsBytes(pv); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, it)
 	}
@@ -1139,6 +1156,7 @@ type Descriptor struct {
 	ExpiresAt             uint64
 	BaseURL               string
 	Extensions            []uint64
+	Profile               *ProfilePolicy // label 10; nil = DefaultProfilePolicy
 }
 
 // EncodeDescriptor serialises the descriptor payload (before COSE signing).
@@ -1147,18 +1165,22 @@ func EncodeDescriptor(d *Descriptor) ([]byte, error) {
 	for _, e := range d.Extensions {
 		exts = append(exts, e)
 	}
-	return cbor.Encode(cbor.NewMap(
-		cbor.KV{Key: uint64(0), Val: d.ProtocolVersion},
-		cbor.KV{Key: uint64(1), Val: d.ServerID},
-		cbor.KV{Key: uint64(2), Val: d.RootSPKI},
-		cbor.KV{Key: uint64(3), Val: d.ServiceSigningSPKI},
-		cbor.KV{Key: uint64(4), Val: d.ServiceEncryptionSPKI},
-		cbor.KV{Key: uint64(5), Val: d.Sequence},
-		cbor.KV{Key: uint64(6), Val: d.IssuedAt},
-		cbor.KV{Key: uint64(7), Val: d.ExpiresAt},
-		cbor.KV{Key: uint64(8), Val: d.BaseURL},
-		cbor.KV{Key: uint64(9), Val: exts},
-	))
+	pairs := []cbor.KV{
+		{Key: uint64(0), Val: d.ProtocolVersion},
+		{Key: uint64(1), Val: d.ServerID},
+		{Key: uint64(2), Val: d.RootSPKI},
+		{Key: uint64(3), Val: d.ServiceSigningSPKI},
+		{Key: uint64(4), Val: d.ServiceEncryptionSPKI},
+		{Key: uint64(5), Val: d.Sequence},
+		{Key: uint64(6), Val: d.IssuedAt},
+		{Key: uint64(7), Val: d.ExpiresAt},
+		{Key: uint64(8), Val: d.BaseURL},
+		{Key: uint64(9), Val: exts},
+	}
+	if d.Profile != nil {
+		pairs = append(pairs, cbor.KV{Key: uint64(10), Val: encodeProfilePolicy(d.Profile)})
+	}
+	return cbor.Encode(cbor.NewMap(pairs...))
 }
 
 // ParseDescriptor decodes a descriptor payload.
@@ -1217,7 +1239,21 @@ func ParseDescriptor(payload []byte) (*Descriptor, error) {
 			d.Extensions = append(d.Extensions, id)
 		}
 	}
+	if pv, ok := m.GetUint(10); ok {
+		if d.Profile, err = parseProfilePolicy(pv); err != nil {
+			return nil, err
+		}
+	}
 	return d, nil
+}
+
+// ProfilePolicyOf returns the effective profile policy of a descriptor.
+func (d *Descriptor) ProfilePolicyOf() *ProfilePolicy {
+	if d.Profile != nil {
+		return d.Profile
+	}
+	p := DefaultProfilePolicy
+	return &p
 }
 
 // ---------------------------------------------------------------------------
