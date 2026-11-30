@@ -1,9 +1,9 @@
 // Package webauthn implements the server-side WebAuthn validation subset
-// required by PHX/1 §8: challenge freshness, origin and RP ID binding,
+// required by SPT/1 §8: challenge freshness, origin and RP ID binding,
 // user-presence/user-verification flags, and cryptographic verification of
 // assertion signatures for ES256 and Ed25519 credential keys.
 //
-// Profile status (tracked for PHX-004 hardening): attestation statement
+// Profile status (tracked for SPT-004 hardening): attestation statement
 // signatures are accepted but not verified under the baseline "none"
 // attestation policy; assertion sign counts are enforced monotonically.
 // Full attestation-statement verification is a follow-up.
@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"math/big"
 
-	"penthouse/server/internal/cbor"
+	"stillpost/server/internal/cbor"
 )
 
 // Flag bits in authenticatorData.

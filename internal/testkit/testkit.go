@@ -1,4 +1,4 @@
-// Package testkit builds full PHX/1 client-side material for tests and
+// Package testkit builds full SPT/1 client-side material for tests and
 // conformance fixtures: account identities, manifests, prekey records,
 // control and peer envelopes, and a deterministic WebAuthn registration
 // mock. It is the "second independent implementation" side of the Phase 0
@@ -18,17 +18,17 @@ import (
 	"fmt"
 	"time"
 
-	"penthouse/server/internal/cbor"
-	"penthouse/server/internal/cms"
-	"penthouse/server/internal/cose"
-	"penthouse/server/internal/cryptox"
-	"penthouse/server/internal/envelope"
-	"penthouse/server/internal/identity"
-	"penthouse/server/internal/protocol"
-	"penthouse/server/internal/serverkeys"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cms"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/envelope"
+	"stillpost/server/internal/identity"
+	"stillpost/server/internal/protocol"
+	"stillpost/server/internal/serverkeys"
 )
 
-// Identity is a complete PHX client identity: account-root and device
+// Identity is a complete SPT client identity: account-root and device
 // keypairs (specification §5), plus the tracked private halves of the
 // one-time prekeys it has published.
 type Identity struct {
@@ -306,7 +306,7 @@ func OpenPeerMessage(blob []byte, id *Identity, senderSigningSPKI []byte) (paylo
 // ES256 credential key the test retains. This exercises the server's
 // ceremony checks (challenge freshness, origin, RP ID hash, flags, COSE
 // key); attestation-statement signature verification is explicitly a
-// baseline TODO (PHX-004).
+// baseline TODO (SPT-004).
 func MockRegistration(rpID, origin string, challenge []byte) (attestationObject, clientDataJSON []byte, cred *ecdsa.PrivateKey, credentialID []byte, err error) {
 	cred, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

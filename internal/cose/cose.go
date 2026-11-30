@@ -1,19 +1,19 @@
-// Package cose implements the COSE_Sign1 profile of PHX/1 (RFC 9052
+// Package cose implements the COSE_Sign1 profile of SPT/1 (RFC 9052
 // structures with the IANA-registered ML-DSA-87 algorithm from RFC 9964).
 //
 // The COSE_Sign1 object is emitted without the CBOR tag 18: the transport
 // context (a single dedicated endpoint per direction) makes the tag
 // redundant, as permitted by RFC 9052 §4.2. The signature is computed over
 // the Sig_structure ["Signature1", body_protected, external_aad, payload]
-// with the external AAD fixed by the PHX/1 profile.
+// with the external AAD fixed by the SPT/1 profile.
 package cose
 
 import (
 	"crypto/mldsa"
 	"fmt"
 
-	"penthouse/server/internal/cbor"
-	"penthouse/server/internal/cryptox"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cryptox"
 )
 
 // Protected-header parameter labels (RFC 9052 §3.1).
@@ -32,7 +32,7 @@ type Sign1 struct {
 }
 
 // ProtectedHeader builds the deterministic protected-header map required by
-// the PHX/1 profile (§9.3): alg, content type, and kid.
+// the SPT/1 profile (§9.3): alg, content type, and kid.
 func ProtectedHeader(alg int64, contentType string, kid []byte) ([]byte, error) {
 	return cbor.Encode(cbor.NewMap(
 		cbor.KV{Key: uint64(LabelAlg), Val: alg},
@@ -80,7 +80,7 @@ func Parse(blob []byte) (*Sign1, error) {
 		return nil, fmt.Errorf("cose: unprotected header: %w", err)
 	}
 	if len(unprotected.Pairs) != 0 {
-		return nil, fmt.Errorf("cose: unprotected header must be empty in the PHX/1 profile")
+		return nil, fmt.Errorf("cose: unprotected header must be empty in the SPT/1 profile")
 	}
 	payload, err := cbor.AsBytes(arr[2])
 	if err != nil {
@@ -150,7 +150,7 @@ func (s *Sign1) Kid() ([]byte, error) {
 }
 
 // Verify checks the signature and header profile. expectedContentType must
-// be the PHX/1 content type; externalAAD is the profile AAD.
+// be the SPT/1 content type; externalAAD is the profile AAD.
 func (s *Sign1) Verify(pk *mldsa.PublicKey, externalAAD []byte, expectedContentType string) error {
 	if _, err := s.Alg(); err != nil {
 		return err

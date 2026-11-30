@@ -5,10 +5,10 @@ import (
 	"crypto/mldsa"
 	"testing"
 
-	"penthouse/server/internal/cbor"
-	"penthouse/server/internal/cose"
-	"penthouse/server/internal/cryptox"
-	"penthouse/server/internal/identity"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/identity"
 )
 
 func newSigner(t *testing.T) (*mldsa.PrivateKey, []byte) {

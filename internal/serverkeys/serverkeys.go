@@ -16,9 +16,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"penthouse/server/internal/cose"
-	"penthouse/server/internal/cryptox"
-	"penthouse/server/internal/protocol"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/protocol"
 )
 
 // Keys is the live server key material.

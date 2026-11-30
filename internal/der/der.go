@@ -1,5 +1,5 @@
 // Package der provides the minimal DER encoding and parsing subset needed by
-// the PHX/1 CMS profile: SEQUENCE, SET OF, INTEGER, OID, OCTET STRING,
+// the SPT/1 CMS profile: SEQUENCE, SET OF, INTEGER, OID, OCTET STRING,
 // BIT STRING, and context tags, with strict definite-length parsing.
 package der
 
@@ -44,7 +44,7 @@ func Seq(parts ...[]byte) []byte {
 }
 
 // Set wraps parts in a SET OF. Callers with more than one element are
-// responsible for DER ordering; the PHX/1 CMS profile always carries exactly
+// responsible for DER ordering; the SPT/1 CMS profile always carries exactly
 // one recipient.
 func Set(parts ...[]byte) []byte {
 	var c []byte
@@ -241,7 +241,7 @@ func (n Node) IsOID(dotted string) bool {
 }
 
 // IsAlgID reports whether n is an AlgorithmIdentifier SEQUENCE whose
-// algorithm is dotted and whose parameters are absent (the PHX/1 profile
+// algorithm is dotted and whose parameters are absent (the SPT/1 profile
 // requirement for ML-DSA, ML-KEM, HKDF, and key-wrap identifiers).
 func (n Node) IsAlgID(dotted string) bool {
 	if n.Class != 0 || n.Tag != 0x10 || !n.Constructed {

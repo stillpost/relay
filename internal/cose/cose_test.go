@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"penthouse/server/internal/cbor"
-	"penthouse/server/internal/cryptox"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cryptox"
 )
 
 func TestSign1RoundTrip(t *testing.T) {
@@ -16,7 +16,7 @@ func TestSign1RoundTrip(t *testing.T) {
 	}
 	spki := cryptox.MLDSASPKI(sk.PublicKey())
 	kid := cryptox.Fingerprint(spki)
-	payload := []byte("PHX/1 COSE_Sign1 test payload")
+	payload := []byte("SPT/1 COSE_Sign1 test payload")
 	aad := []byte(cryptox.ExternalAAD)
 
 	blob, err := Sign(sk, kid, payload, aad, cryptox.ContentType)

@@ -1,4 +1,4 @@
-// Package cbor implements the deterministic CBOR profile of PHX/1.
+// Package cbor implements the deterministic CBOR profile of SPT/1.
 //
 // Encoding follows RFC 8949 core deterministic encoding requirements for the
 // subset used by the protocol: unsigned and negative integers in minimal

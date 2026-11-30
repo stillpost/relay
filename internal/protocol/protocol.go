@@ -1,10 +1,10 @@
-// Package protocol defines the PHX/1 decrypted-payload label registries and
+// Package protocol defines the SPT/1 decrypted-payload label registries and
 // schemas for the first operational profile: control operations, directory
 // bundles, prekey records, manifests, server descriptors, peer message
 // payloads, and federation operations.
 //
 // This file is the single source of truth for the draft registries required
-// by specification §29. The outer PHX envelope labels are fixed in
+// by specification §29. The outer SPT envelope labels are fixed in
 // specification §9 and implemented by package envelope; everything below is
 // the inner (CMS-protected) payload profile.
 //
@@ -62,8 +62,8 @@ import (
 	"errors"
 	"fmt"
 
-	"penthouse/server/internal/cbor"
-	"penthouse/server/internal/cryptox"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cryptox"
 )
 
 // Control operations. 1..63 are base profile; 64 upward are extension
@@ -609,7 +609,7 @@ func ParsePrekeyUpload(m *cbor.Map) ([][]byte, error) {
 // SEND / FETCH / ACK
 // ---------------------------------------------------------------------------
 
-// EncodeSend builds a send body carrying fully formed peer PHX envelopes.
+// EncodeSend builds a send body carrying fully formed peer SPT envelopes.
 func EncodeSend(peerEnvelopes [][]byte) (*cbor.Map, error) {
 	arr := make([]any, 0, len(peerEnvelopes))
 	for _, e := range peerEnvelopes {
