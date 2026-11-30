@@ -42,6 +42,7 @@ func main() {
 		certFile  = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
 		keyFile   = flag.String("tls-key", "", "TLS private key PEM")
 		plaintext = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
+		storeKind = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
 	)
 	flag.Parse()
 
@@ -73,7 +74,20 @@ func main() {
 	if err != nil {
 		log.Fatalf("server keys: %v", err)
 	}
-	st := store.NewMemStore()
+	var st store.Store
+	switch *storeKind {
+	case "memory":
+		st = store.NewMemStore()
+	case "sqlite":
+		sq, err := store.OpenSQLite(filepath.Join(*dataDir, "relay.db"))
+		if err != nil {
+			log.Fatalf("store: %v", err)
+		}
+		defer sq.Close()
+		st = sq
+	default:
+		log.Fatalf("unknown -store %q", *storeKind)
+	}
 	srv := api.New(api.Config{
 		BaseURL: *baseURL,
 		RPID:    *rpID,
@@ -94,7 +108,8 @@ func main() {
 	fmt.Printf("  server id:      %s\n", hex.EncodeToString(keys.ServerID))
 	fmt.Printf("  base URL:       %s\n", *baseURL)
 	fmt.Printf("  WebAuthn RP ID: %s (origin %s)\n", *rpID, *origin)
-	fmt.Printf("  endpoints:      GET %s/v1/descriptor  POST %s/v1/control\n", *baseURL, *baseURL)
+	fmt.Printf("  endpoints:      GET %s/v1/descriptor  POST %s/v1/control  GET %s/v1/stream (WebSocket)\n", *baseURL, *baseURL, *baseURL)
+	fmt.Printf("  store:          %s\n", *storeKind)
 
 	errCh := make(chan error, 1)
 	go func() {

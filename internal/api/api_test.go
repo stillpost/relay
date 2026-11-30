@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -35,16 +37,22 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 type harness struct {
 	t     *testing.T
 	clock *fakeClock
-	st    *store.MemStore
+	st    store.Store
 	keys  *serverkeys.Keys
 	ts    *httptest.Server
 	info  *testkit.ServerInfo
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, opts ...func(*api.Config)) *harness {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -56,13 +64,26 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := store.NewMemStore()
-	srv := api.New(api.Config{
+	var st store.Store = store.NewMemStore()
+	// STILLPOST_TEST_STORE=sqlite runs the whole suite on the durable store.
+	if os.Getenv("STILLPOST_TEST_STORE") == "sqlite" {
+		sq, err := store.OpenSQLite(filepath.Join(t.TempDir(), "relay.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { sq.Close() })
+		st = sq
+	}
+	cfg := api.Config{
 		BaseURL: baseURL,
 		RPID:    "localhost",
 		Origin:  baseURL,
 		Clock:   clock,
-	}, st, keys)
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	srv := api.New(cfg, st, keys)
 	ts := httptest.NewUnstartedServer(srv)
 	ts.Listener = l
 	ts.Start()

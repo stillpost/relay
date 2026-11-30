@@ -12,6 +12,7 @@ package store
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -96,6 +97,22 @@ type QueueItem struct {
 	ExpiresAt          time.Time
 }
 
+// Transfer is an encrypted attachment upload (§14.5). The relay holds only
+// file-level ciphertext; the transfer ID is a random capability distinct
+// from the private file ID.
+type Transfer struct {
+	ID         []byte
+	Owner      []byte // uploading account
+	ChunkCount uint32
+	Received   uint32
+	Bytes      int64
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+}
+
+// Complete reports whether every chunk has been stored.
+func (t *Transfer) Complete() bool { return t.Received == t.ChunkCount }
+
 // Store is the server persistence surface.
 type Store interface {
 	// Accounts and devices.
@@ -121,7 +138,21 @@ type Store interface {
 	QueuePut(item *QueueItem) error
 	QueueFetch(accountID, deviceID []byte, max int, now time.Time) ([]*QueueItem, error)
 	QueueAck(accountID, deviceID, messageID []byte) (bool, error)
+	// QueueSweep deletes every expired queue entry, transfer (with its
+	// chunks), challenge, prekey, and replay record (§15.2, §14.6).
 	QueueSweep(now time.Time) (int, error)
+	// QueueStats reports live queued entries and bytes for one device.
+	QueueStats(accountID, deviceID []byte, now time.Time) (count int, bytes int64, err error)
+
+	// Attachment transfers (§14.5).
+	TransferCreate(t *Transfer) error
+	Transfer(id []byte) (*Transfer, error)
+	// ChunkPut stores one chunk once (ErrExists on a second write) and
+	// counts it toward the transfer.
+	ChunkPut(id []byte, index uint32, data []byte) error
+	Chunk(id []byte, index uint32) ([]byte, error)
+	// TransferUsage is the live stored bytes owned by an account.
+	TransferUsage(owner []byte, now time.Time) (int64, error)
 
 	// WebAuthn challenges (single-use).
 	SaveChallenge(ch []byte, expiresAt time.Time) error
@@ -155,6 +186,8 @@ type MemStore struct {
 	challenges     map[string]time.Time
 	replay         map[string]time.Time
 	creds          map[string][]*Credential
+	transfers      map[string]*Transfer
+	chunks         map[string][]byte // transfer hex + ":" + index
 }
 
 // NewMemStore builds an empty in-memory store.
@@ -169,6 +202,8 @@ func NewMemStore() *MemStore {
 		challenges:     map[string]time.Time{},
 		replay:         map[string]time.Time{},
 		creds:          map[string][]*Credential{},
+		transfers:      map[string]*Transfer{},
+		chunks:         map[string][]byte{},
 	}
 }
 
@@ -437,13 +472,113 @@ func (s *MemStore) QueueSweep(now time.Time) (int, error) {
 		}
 		s.queue[dk] = kept
 	}
-	// Also expire stale replay entries and reservations while we are here.
+	// Also expire stale replay entries, challenges, prekeys and transfers.
 	for k, exp := range s.replay {
 		if !now.Before(exp) {
 			delete(s.replay, k)
 		}
 	}
+	for k, exp := range s.challenges {
+		if !now.Before(exp) {
+			delete(s.challenges, k)
+		}
+	}
+	for dk, pool := range s.prekeys {
+		kept := pool[:0]
+		for _, p := range pool {
+			if now.Before(p.ExpiresAt) {
+				kept = append(kept, p)
+			}
+		}
+		s.prekeys[dk] = kept
+	}
+	for id, t := range s.transfers {
+		if !now.Before(t.ExpiresAt) {
+			for i := uint32(0); i < t.ChunkCount; i++ {
+				delete(s.chunks, fmt.Sprintf("%s:%d", id, i))
+			}
+			delete(s.transfers, id)
+			n++
+		}
+	}
 	return n, nil
+}
+
+func (s *MemStore) QueueStats(accountID, deviceID []byte, now time.Time) (int, int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n, b := 0, int64(0)
+	for _, it := range s.queue[deviceKey{h(accountID), h(deviceID)}] {
+		if now.Before(it.ExpiresAt) {
+			n++
+			b += int64(len(it.Envelope))
+		}
+	}
+	return n, b, nil
+}
+
+func (s *MemStore) TransferCreate(t *Transfer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.transfers[h(t.ID)]; ok {
+		return ErrExists
+	}
+	cp := *t
+	s.transfers[h(t.ID)] = &cp
+	return nil
+}
+
+func (s *MemStore) Transfer(id []byte) (*Transfer, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, ok := s.transfers[h(id)]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *t
+	return &cp, nil
+}
+
+func (s *MemStore) ChunkPut(id []byte, index uint32, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.transfers[h(id)]
+	if !ok {
+		return ErrNotFound
+	}
+	if index >= t.ChunkCount {
+		return errors.New("store: chunk index out of range")
+	}
+	k := fmt.Sprintf("%s:%d", h(id), index)
+	if _, ok := s.chunks[k]; ok {
+		return ErrExists
+	}
+	s.chunks[k] = append([]byte(nil), data...)
+	t.Received++
+	t.Bytes += int64(len(data))
+	return nil
+}
+
+func (s *MemStore) Chunk(id []byte, index uint32) ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c, ok := s.chunks[fmt.Sprintf("%s:%d", h(id), index)]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return append([]byte(nil), c...), nil
+}
+
+func (s *MemStore) TransferUsage(owner []byte, now time.Time) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var b int64
+	for _, t := range s.transfers {
+		if h(t.Owner) == h(owner) && now.Before(t.ExpiresAt) {
+			b += t.Bytes
+		}
+	}
+	return b, nil
 }
 
 func (s *MemStore) SaveChallenge(ch []byte, expiresAt time.Time) error {

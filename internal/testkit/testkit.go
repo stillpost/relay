@@ -237,6 +237,13 @@ func OpenControlResponse(blob []byte, id *Identity, srv *ServerInfo) (status uin
 // may be nil for local delivery.
 func BuildPeerMessage(id *Identity, recipientAccount, recipientDevice, recipientServer, prekeySPKI []byte,
 	payload []byte, now, expires uint64) ([]byte, error) {
+	return BuildRouted(envelope.ClassPeerMessage, id, recipientAccount, recipientDevice, recipientServer, prekeySPKI, payload, now, expires)
+}
+
+// BuildRouted builds a routed envelope of the given class (PEER_MESSAGE or
+// CALL_SIGNAL) encrypted to a recipient key.
+func BuildRouted(class envelope.Class, id *Identity, recipientAccount, recipientDevice, recipientServer, prekeySPKI []byte,
+	payload []byte, now, expires uint64) ([]byte, error) {
 
 	ek, err := cryptox.ParseMLKEMSPKI(prekeySPKI)
 	if err != nil {
@@ -251,7 +258,7 @@ func BuildPeerMessage(id *Identity, recipientAccount, recipientDevice, recipient
 		return nil, err
 	}
 	env := &envelope.Envelope{
-		Class:              envelope.ClassPeerMessage,
+		Class:              class,
 		MessageID:          msgID,
 		SenderAccountID:    id.AccountID,
 		SenderDeviceID:     id.DeviceID,

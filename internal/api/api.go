@@ -79,6 +79,10 @@ type Config struct {
 	PrekeyCap    int
 	MaxBody      int64
 
+	QueueMaxItems int           // per recipient device (§15.6)
+	QueueMaxBytes int64         // per recipient device
+	CallSignalTTL time.Duration // queue lifetime cap for CALL_SIGNAL (§16.1)
+
 	RequireUserVerification bool
 	RateMax                 int
 	RateWindow              time.Duration
@@ -87,6 +91,15 @@ type Config struct {
 func (c *Config) fill() {
 	if c.Clock == nil {
 		c.Clock = store.RealClock{}
+	}
+	if c.QueueMaxItems == 0 {
+		c.QueueMaxItems = 10000
+	}
+	if c.QueueMaxBytes == 0 {
+		c.QueueMaxBytes = 256 << 20
+	}
+	if c.CallSignalTTL == 0 {
+		c.CallSignalTTL = 90 * time.Second
 	}
 	if c.Skew == 0 {
 		c.Skew = 120 * time.Second
@@ -146,18 +159,20 @@ type Server struct {
 	mux     *http.ServeMux
 	limiter *ipLimiter
 	ownHost string // authority (host[:port]) of this relay's base URL
+	hub     *hub
 }
 
 // New builds the server handler.
 func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 	cfg.fill()
-	s := &Server{cfg: cfg, st: st, keys: keys, limiter: newIPLimiter(cfg.RateMax, cfg.RateWindow)}
+	s := &Server{cfg: cfg, st: st, keys: keys, limiter: newIPLimiter(cfg.RateMax, cfg.RateWindow), hub: newHub()}
 	if u, err := url.Parse(cfg.BaseURL); err == nil && u.Host != "" {
 		s.ownHost = u.Host
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/descriptor", s.handleDescriptor)
 	mux.HandleFunc("POST /v1/control", s.handleControl)
+	mux.HandleFunc("GET /v1/stream", s.handleStream)
 	s.mux = mux
 	return s
 }
@@ -203,9 +218,10 @@ func (s *Server) handleDescriptor(w http.ResponseWriter, r *http.Request) {
 
 // request is the dispatch context for one control envelope.
 type request struct {
-	env *envelope.Envelope
-	s1  *cose.Sign1
-	dev *store.Device // nil on the unregistered path
+	env    *envelope.Envelope
+	s1     *cose.Sign1
+	dev    *store.Device // nil on the unregistered path
+	stream *streamConn   // non-nil when the request arrived on /v1/stream
 }
 
 func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
@@ -218,6 +234,12 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.processControl(w, raw, nil, now)
+}
+
+// processControl handles one CONTROL_REQUEST envelope from either
+// transport. The stream, when present, lets SUBSCRIBE bind to it.
+func (s *Server) processControl(w http.ResponseWriter, raw []byte, stream *streamConn, now time.Time) {
 	env, s1, err := envelope.Open(raw)
 	if err != nil {
 		http.Error(w, "framing error", http.StatusBadRequest)
@@ -236,7 +258,7 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 		}
 		dev, devErr := s.st.DeviceByKey(kid)
 		if devErr == nil {
-			s.handleRegistered(w, &request{env: env, s1: s1, dev: dev}, now)
+			s.handleRegistered(w, &request{env: env, s1: s1, dev: dev, stream: stream}, now)
 			return
 		}
 		s.handleUnregistered(w, &request{env: env, s1: s1}, now)
@@ -329,6 +351,11 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handleProfilePublish(req, body, now)
 	case protocol.OpProfileAvatar:
 		return s.handleProfileAvatar(body)
+	case protocol.OpSubscribe:
+		if req.stream == nil {
+			return protocol.StatusUnsupportedOperation, nil // stream only
+		}
+		return s.handleSubscribe(req)
 	default:
 		// Extension registry discipline (§30.1): unknown or unadvertised
 		// operations fail deterministically.
@@ -885,7 +912,7 @@ func (s *Server) routePeerEnvelope(dev *store.Device, signPub *mldsa.PublicKey, 
 	now time.Time, nowSec, skewSec uint64, window time.Duration) *protocol.SendResult {
 
 	pEnv, pS1, err := envelope.Open(blob)
-	if err != nil || pEnv.Class != envelope.ClassPeerMessage {
+	if err != nil || (pEnv.Class != envelope.ClassPeerMessage && pEnv.Class != envelope.ClassCallSignal) {
 		return &protocol.SendResult{Status: protocol.StatusInvalidEnvelope}
 	}
 	if string(pEnv.SenderAccountID) != string(dev.AccountID) ||
@@ -924,8 +951,18 @@ func (s *Server) queueLocal(pEnv *envelope.Envelope, blob []byte, now time.Time)
 		return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusDeviceRevoked}
 	}
 	queueTTL := now.Add(s.cfg.QueueTTL)
+	if pEnv.Class == envelope.ClassCallSignal {
+		// A ring is worthless minutes later: keep call signals briefly (§16.1).
+		queueTTL = now.Add(s.cfg.CallSignalTTL)
+	}
 	if envExp := time.Unix(int64(pEnv.ExpiresAt), 0); envExp.Before(queueTTL) {
 		queueTTL = envExp
+	}
+	// Per-device quota (§15.6): one sender cannot fill a device's queue.
+	if n, b, err := s.st.QueueStats(acct.ID, rdev.DeviceID, now); err != nil {
+		return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusInternalError}
+	} else if n >= s.cfg.QueueMaxItems || b+int64(len(blob)) > s.cfg.QueueMaxBytes {
+		return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusQueueFull}
 	}
 	item := &store.QueueItem{
 		MessageID:          pEnv.MessageID,
@@ -939,6 +976,7 @@ func (s *Server) queueLocal(pEnv *envelope.Envelope, blob []byte, now time.Time)
 	if err := s.st.QueuePut(item); err != nil {
 		return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusInternalError}
 	}
+	s.hub.wake(acct.ID, rdev.DeviceID) // immediate delivery when online (§15.1)
 	return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusOK}
 }
 
@@ -955,6 +993,15 @@ func (s *Server) handleFetch(req *request, body *cbor.Map) (uint64, *cbor.Map) {
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
+	resp, err := protocol.EncodeFetchResponse(s.fetchItems(items))
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, resp
+}
+
+// fetchItems attaches each queued envelope's sender bundle.
+func (s *Server) fetchItems(items []*store.QueueItem) []*protocol.FetchItem {
 	out := make([]*protocol.FetchItem, 0, len(items))
 	for _, it := range items {
 		fi := &protocol.FetchItem{Envelope: it.Envelope}
@@ -977,11 +1024,7 @@ func (s *Server) handleFetch(req *request, body *cbor.Map) (uint64, *cbor.Map) {
 		}
 		out = append(out, fi)
 	}
-	resp, err := protocol.EncodeFetchResponse(out)
-	if err != nil {
-		return protocol.StatusInternalError, nil
-	}
-	return protocol.StatusOK, resp
+	return out
 }
 
 func (s *Server) handleAck(req *request, body *cbor.Map) (uint64, *cbor.Map) {
@@ -1024,42 +1067,7 @@ func (s *Server) checkTimes(env *envelope.Envelope, nowSec, skewSec, maxTTL uint
 // reply writes the signed and encrypted CONTROL_RESPONSE envelope. HTTP
 // status carries no semantic meaning (§9.8).
 func (s *Server) reply(w http.ResponseWriter, reqEnv *envelope.Envelope, recipientSPKI []byte, status uint64, body *cbor.Map, now time.Time) {
-	if recipientSPKI == nil {
-		http.Error(w, "framing error", http.StatusBadRequest)
-		return
-	}
-	ek, err := cryptox.ParseMLKEMSPKI(recipientSPKI)
-	if err != nil {
-		http.Error(w, "framing error", http.StatusBadRequest)
-		return
-	}
-	payload, err := protocol.EncodeControl(status, body)
-	if err != nil {
-		http.Error(w, "framing error", http.StatusBadRequest)
-		return
-	}
-	cmsDER, err := cms.Encrypt(payload, cryptox.Fingerprint(recipientSPKI), ek)
-	if err != nil {
-		http.Error(w, "framing error", http.StatusBadRequest)
-		return
-	}
-	nowSec := uint64(now.Unix())
-	msgID, err := identity.NewID128()
-	if err != nil {
-		http.Error(w, "framing error", http.StatusBadRequest)
-		return
-	}
-	respEnv := &envelope.Envelope{
-		Class:              envelope.ClassControlResponse,
-		MessageID:          msgID,
-		RequestID:          reqEnv.RequestID,
-		SenderServerID:     s.keys.ServerID,
-		RecipientAccountID: reqEnv.SenderAccountID,
-		RecipientDeviceID:  reqEnv.SenderDeviceID,
-		CreatedAt:          nowSec,
-		ExpiresAt:          nowSec + uint64(s.cfg.ControlTTL.Seconds()),
-	}
-	blob, err := envelope.Build(respEnv, cmsDER, s.keys.ServiceSign)
+	blob, err := s.responseEnvelope(reqEnv.RequestID, reqEnv.SenderAccountID, reqEnv.SenderDeviceID, recipientSPKI, status, body, now)
 	if err != nil {
 		http.Error(w, "framing error", http.StatusBadRequest)
 		return
@@ -1067,6 +1075,41 @@ func (s *Server) reply(w http.ResponseWriter, reqEnv *envelope.Envelope, recipie
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(blob)
+}
+
+// responseEnvelope builds a signed CONTROL_RESPONSE encrypted to a device.
+func (s *Server) responseEnvelope(requestID, account, device, recipientSPKI []byte, status uint64, body *cbor.Map, now time.Time) ([]byte, error) {
+	if recipientSPKI == nil {
+		return nil, errors.New("api: no recipient key")
+	}
+	ek, err := cryptox.ParseMLKEMSPKI(recipientSPKI)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := protocol.EncodeControl(status, body)
+	if err != nil {
+		return nil, err
+	}
+	cmsDER, err := cms.Encrypt(payload, cryptox.Fingerprint(recipientSPKI), ek)
+	if err != nil {
+		return nil, err
+	}
+	nowSec := uint64(now.Unix())
+	msgID, err := identity.NewID128()
+	if err != nil {
+		return nil, err
+	}
+	respEnv := &envelope.Envelope{
+		Class:              envelope.ClassControlResponse,
+		MessageID:          msgID,
+		RequestID:          requestID,
+		SenderServerID:     s.keys.ServerID,
+		RecipientAccountID: account,
+		RecipientDeviceID:  device,
+		CreatedAt:          nowSec,
+		ExpiresAt:          nowSec + uint64(s.cfg.ControlTTL.Seconds()),
+	}
+	return envelope.Build(respEnv, cmsDER, s.keys.ServiceSign)
 }
 
 // validUsername enforces the opaque-alias form: lowercase Base32, 8..39
