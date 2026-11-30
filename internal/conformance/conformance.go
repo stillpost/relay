@@ -80,6 +80,8 @@ type File struct {
 	EnvelopeUnknownLabel string `json:"envelope_unknown_label"`
 	EnvelopeWrongAAD     string `json:"envelope_wrong_aad"`
 	CBORVector           string `json:"cbor_vector"`
+	ProfileA             string `json:"profile_a"`
+	ProfileAEnvelopeAAD  string `json:"profile_a_envelope_aad"`
 }
 
 type keys struct {
@@ -259,9 +261,25 @@ func Generate() (*File, error) {
 	if err != nil {
 		return nil, err
 	}
+	profPayload, err := protocol.EncodeProfile(&protocol.Profile{
+		Version: 1, AccountID: aID, Sequence: 3, IssuedAt: fixtureCreated, Records: ProfileRecords(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	profile, err := cose.Sign(ak.root, cryptox.Fingerprint(rootSPKI), profPayload, []byte(cryptox.ProfileAAD), cryptox.ContentType)
+	if err != nil {
+		return nil, err
+	}
+	profileBad, err := cose.Sign(ak.root, cryptox.Fingerprint(rootSPKI), profPayload, []byte(cryptox.ExternalAAD), cryptox.ContentType)
+	if err != nil {
+		return nil, err
+	}
 
 	return &File{
-		Generator: "go", A: a, B: b,
+		ProfileA:            hex.EncodeToString(profile),
+		ProfileAEnvelopeAAD: hex.EncodeToString(profileBad),
+		Generator:           "go", A: a, B: b,
 		BPrekey:              Prekey{Seed: hex.EncodeToString(pkSeed), SPKI: hex.EncodeToString(pkSPKI), SKI: hex.EncodeToString(pkSKI)},
 		ConversationID:       hex.EncodeToString(conv),
 		ManifestA:            hex.EncodeToString(manifest),
@@ -273,6 +291,51 @@ func Generate() (*File, error) {
 		EnvelopeWrongAAD:     hex.EncodeToString(wrongAAD),
 		CBORVector:           hex.EncodeToString(cv),
 	}, nil
+}
+
+// ProfileName is the expected display name in the profile vector: non-ASCII
+// and NFC, so both validators' normalisation checks are exercised.
+const ProfileName = "Zoë Ångström"
+
+// ProfileRecords is the record set of the profile vector (§31).
+func ProfileRecords() map[string]any {
+	return map[string]any{
+		"name": ProfileName, "description": "Line one.\nLine two — ok.",
+		"url": "https://example.org/z", "com.x": "zoe_a", "org.mastodon": "zoe@example.social",
+		"avatar": &protocol.ProfileAvatar{MediaType: "image/webp", Digest: cryptox.Fingerprint([]byte("avatar")), Length: 6},
+	}
+}
+
+// verifyProfile checks the profile vectors: the valid record verifies under
+// the profile AAD and passes the relay validator unchanged; the same payload
+// signed under the envelope AAD must not verify.
+func verifyProfile(f *File, rootPub *mldsa.PublicKey) error {
+	h := func(s string) []byte { b, _ := hex.DecodeString(s); return b }
+	s1, err := cose.Parse(h(f.ProfileA))
+	if err != nil {
+		return err
+	}
+	if err := s1.Verify(rootPub, []byte(cryptox.ProfileAAD), cryptox.ContentType); err != nil {
+		return fmt.Errorf("profile: %w", err)
+	}
+	p, err := protocol.ParseProfile(s1.Payload)
+	if err != nil {
+		return fmt.Errorf("profile: %w", err)
+	}
+	if hex.EncodeToString(p.AccountID) != f.A.AccountID || p.Sequence != 3 || p.Records["name"] != ProfileName {
+		return errors.New("profile: contents differ")
+	}
+	if reason, keys := protocol.ValidateProfile(p, len(s1.Payload), &protocol.ProfilePolicy{AnyKey: true, MaxBytes: 8192}); reason != "" {
+		return fmt.Errorf("profile: relay validator rejects it: %s %v", reason, keys)
+	}
+	bad, err := cose.Parse(h(f.ProfileAEnvelopeAAD))
+	if err != nil {
+		return err
+	}
+	if bad.Verify(rootPub, []byte(cryptox.ProfileAAD), cryptox.ContentType) == nil {
+		return errors.New("profile: envelope-AAD signature verified as a profile")
+	}
+	return nil
 }
 
 // Verify checks every positive and negative vector in a fixture file,
@@ -326,6 +389,9 @@ func Verify(raw []byte) error {
 	// 3. Manifest: root-signed, binds A's device keys.
 	rootPub, err := cryptox.ParseMLDSASPKI(h(f.A.RootSPKI))
 	if err != nil {
+		return err
+	}
+	if err := verifyProfile(&f, rootPub); err != nil {
 		return err
 	}
 	ms, err := cose.Parse(h(f.ManifestA))

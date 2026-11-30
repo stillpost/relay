@@ -66,6 +66,11 @@ type Account struct {
 	ManifestCOSE  []byte // current account-root-signed manifest
 	ManifestEpoch uint64
 	CreatedAt     time.Time
+
+	// Profile (§31): root-signed record, its sequence, and avatar bytes.
+	ProfileCOSE []byte
+	ProfileSeq  uint64
+	Avatar      []byte
 }
 
 // PrekeyRec is a published one-time prekey record.
@@ -102,6 +107,9 @@ type Store interface {
 	DeviceByKey(kid []byte) (*Device, error)
 	Devices(accountID []byte) ([]*Device, error)
 	UpdateManifest(accountID []byte, manifestCOSE []byte, epoch uint64) error
+	// SetProfile replaces the profile atomically if seq exceeds the stored
+	// sequence (ErrStale otherwise). keepAvatar retains the stored bytes.
+	SetProfile(accountID, profileCOSE []byte, seq uint64, avatar []byte, keepAvatar bool) error
 	SetDeviceStatus(accountID, deviceID []byte, st DeviceStatus) error
 
 	// Prekeys.
@@ -277,6 +285,27 @@ func (s *MemStore) UpdateManifest(accountID []byte, manifestCOSE []byte, epoch u
 	}
 	a.ManifestCOSE = manifestCOSE
 	a.ManifestEpoch = epoch
+	return nil
+}
+
+// ErrStale reports a profile sequence that does not advance.
+var ErrStale = errors.New("store: profile sequence must increase")
+
+func (s *MemStore) SetProfile(accountID, profileCOSE []byte, seq uint64, avatar []byte, keepAvatar bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.accountsByID[h(accountID)]
+	if !ok {
+		return ErrNotFound
+	}
+	if seq <= a.ProfileSeq {
+		return ErrStale
+	}
+	a.ProfileCOSE = profileCOSE
+	a.ProfileSeq = seq
+	if !keepAvatar {
+		a.Avatar = avatar
+	}
 	return nil
 }
 

@@ -33,6 +33,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -324,6 +325,10 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handleAuthChallenge(req.dev.EncryptionSPKI, now)
 	case protocol.OpAuthAssert:
 		return s.handleAuthAssert(req, body, now)
+	case protocol.OpProfilePublish:
+		return s.handleProfilePublish(req, body, now)
+	case protocol.OpProfileAvatar:
+		return s.handleProfileAvatar(body)
 	default:
 		// Extension registry discipline (§30.1): unknown or unadvertised
 		// operations fail deterministically.
@@ -692,11 +697,96 @@ func (s *Server) lookupBundle(acct *store.Account, now time.Time) (uint64, *cbor
 	}
 	nowSec := uint64(now.Unix())
 	resp, err := protocol.EncodeLookupResponse(acct.ID, acct.RootSPKI, acct.ManifestCOSE,
-		s.keys.ServerID, s.keys.DescriptorCOSE, entries, nowSec, nowSec+uint64(s.cfg.BundleTTL.Seconds()))
+		s.keys.ServerID, s.keys.DescriptorCOSE, entries, nowSec, nowSec+uint64(s.cfg.BundleTTL.Seconds()), acct.ProfileCOSE)
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
 	return protocol.StatusOK, resp
+}
+
+// handleProfilePublish validates and stores a profile record (§31.6). Any
+// failure leaves the stored profile unchanged.
+func (s *Server) handleProfilePublish(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
+	reject := func(reason string, keys []string) (uint64, *cbor.Map) {
+		return protocol.StatusProfileRejected, protocol.EncodeProfileRejected(reason, keys)
+	}
+	record, avatar, err := protocol.ParseProfilePublish(body)
+	if err != nil {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	acct, err := s.st.AccountByID(req.dev.AccountID)
+	if err != nil {
+		return protocol.StatusAccountNotFound, nil
+	}
+	// 1. Signature by this account's root key, under the profile AAD.
+	s1, err := cose.Parse(record)
+	if err != nil {
+		return reject(protocol.ProfileReasonSignature, nil)
+	}
+	rootPub, err := cryptox.ParseMLDSASPKI(acct.RootSPKI)
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	if err := s1.Verify(rootPub, []byte(cryptox.ProfileAAD), cryptox.ContentType); err != nil {
+		return reject(protocol.ProfileReasonSignature, nil)
+	}
+	if kid, err := s1.Kid(); err != nil || !bytes.Equal(kid, cryptox.Fingerprint(acct.RootSPKI)) {
+		return reject(protocol.ProfileReasonSignature, nil)
+	}
+	// 2. Version and account.
+	p, err := protocol.ParseProfile(s1.Payload)
+	if err != nil {
+		return reject(protocol.ProfileReasonInvalid, nil)
+	}
+	if !bytes.Equal(p.AccountID, acct.ID) {
+		return reject(protocol.ProfileReasonAccount, nil)
+	}
+	// 3. Sequence and issue time.
+	if p.Sequence <= acct.ProfileSeq {
+		return reject(protocol.ProfileReasonStale, nil)
+	}
+	if p.IssuedAt > uint64(now.Add(s.cfg.Skew).Unix()) {
+		return reject(protocol.ProfileReasonInvalid, nil)
+	}
+	// 4. Keys and values against the advertised policy.
+	if reason, keys := protocol.ValidateProfile(p, len(s1.Payload), s.keys.Descriptor.ProfilePolicyOf()); reason != "" {
+		return reject(reason, keys)
+	}
+	// 5. Avatar bytes bound by digest, length, and type.
+	keep := false
+	a, hasAvatar := p.Records["avatar"].(*protocol.ProfileAvatar)
+	switch {
+	case !hasAvatar:
+		avatar = nil
+	case avatar == nil && acct.Avatar != nil && bytes.Equal(cryptox.Fingerprint(acct.Avatar), a.Digest):
+		keep = true
+	case avatar == nil,
+		uint64(len(avatar)) != a.Length,
+		!bytes.Equal(cryptox.Fingerprint(avatar), a.Digest),
+		!protocol.AvatarMatchesType(a.MediaType, avatar):
+		return reject(protocol.ProfileReasonAvatar, []string{"avatar"})
+	}
+	// 6. Atomic replace.
+	if err := s.st.SetProfile(acct.ID, record, p.Sequence, avatar, keep); err != nil {
+		if errors.Is(err, store.ErrStale) {
+			return reject(protocol.ProfileReasonStale, nil)
+		}
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, cbor.NewMap(cbor.KV{Key: uint64(0), Val: p.Sequence})
+}
+
+// handleProfileAvatar serves a local account's current avatar by digest.
+func (s *Server) handleProfileAvatar(body *cbor.Map) (uint64, *cbor.Map) {
+	accountID, digest, err := protocol.ParseProfileAvatarRequest(body)
+	if err != nil {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	acct, err := s.st.AccountByID(accountID)
+	if err != nil || acct.Avatar == nil || !bytes.Equal(cryptox.Fingerprint(acct.Avatar), digest) {
+		return protocol.StatusAccountNotFound, nil
+	}
+	return protocol.StatusOK, cbor.NewMap(cbor.KV{Key: uint64(0), Val: acct.Avatar})
 }
 
 func (s *Server) handlePrekeyUpload(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
@@ -878,6 +968,7 @@ func (s *Server) handleFetch(req *request, body *cbor.Map) (uint64, *cbor.Map) {
 					fi.SenderRoot = acct.RootSPKI
 					fi.SenderMF = acct.ManifestCOSE
 					fi.SenderSigning = dev.SigningSPKI
+					fi.SenderProfile = acct.ProfileCOSE
 				}
 			}
 		}
