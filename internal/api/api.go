@@ -82,6 +82,7 @@ type Config struct {
 	QueueMaxItems int           // per recipient device (§15.6)
 	QueueMaxBytes int64         // per recipient device
 	CallSignalTTL time.Duration // queue lifetime cap for CALL_SIGNAL (§16.1)
+	TransferQuota int64         // live attachment bytes per account (§14.5)
 
 	RequireUserVerification bool
 	RateMax                 int
@@ -100,6 +101,9 @@ func (c *Config) fill() {
 	}
 	if c.CallSignalTTL == 0 {
 		c.CallSignalTTL = 90 * time.Second
+	}
+	if c.TransferQuota == 0 {
+		c.TransferQuota = 4 << 30
 	}
 	if c.Skew == 0 {
 		c.Skew = 120 * time.Second
@@ -351,6 +355,10 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handleProfilePublish(req, body, now)
 	case protocol.OpProfileAvatar:
 		return s.handleProfileAvatar(body)
+	case protocol.OpTransferPut:
+		return s.handleTransferPut(req, body, now)
+	case protocol.OpTransferGet:
+		return s.handleTransferGet(body)
 	case protocol.OpSubscribe:
 		if req.stream == nil {
 			return protocol.StatusUnsupportedOperation, nil // stream only

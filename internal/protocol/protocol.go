@@ -77,7 +77,9 @@ const (
 	OpAck           uint64 = 6
 	OpAuthChallenge uint64 = 7
 	OpAuthAssert    uint64 = 8
-	OpSubscribe     uint64 = 11 // stream only (§15.6)
+	OpSubscribe     uint64 = 11 // stream only (§15.5)
+	OpTransferPut   uint64 = 12 // attachment chunk upload (§14.5)
+	OpTransferGet   uint64 = 13 // attachment chunk download
 
 	// ExtensionBase is the first operation code available to registered
 	// control extensions.
@@ -130,6 +132,9 @@ const (
 	StatusUsernameUnavailable   uint64 = 21
 	StatusProfileRejected       uint64 = 22
 	StatusQueueFull             uint64 = 23
+	StatusTransferIncomplete    uint64 = 24
+	StatusTransferQuota         uint64 = 25
+	StatusTransferNotFound      uint64 = 26
 )
 
 // StatusName maps a status to its specification name.
@@ -173,6 +178,12 @@ func StatusName(s uint64) string {
 		return "UNSUPPORTED_VERSION"
 	case StatusUnsupportedOperation:
 		return "UNSUPPORTED_OPERATION"
+	case StatusTransferIncomplete:
+		return "TRANSFER_INCOMPLETE"
+	case StatusTransferQuota:
+		return "TRANSFER_QUOTA"
+	case StatusTransferNotFound:
+		return "TRANSFER_NOT_FOUND"
 	case StatusQueueFull:
 		return "QUEUE_FULL"
 	case StatusProfileRejected:
