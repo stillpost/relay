@@ -80,6 +80,7 @@ const (
 	OpSubscribe     uint64 = 11 // stream only (§15.5)
 	OpTransferPut   uint64 = 12 // attachment chunk upload (§14.5)
 	OpTransferGet   uint64 = 13 // attachment chunk download
+	OpICEServers    uint64 = 14 // STUN/TURN for calls (§16.7)
 
 	// ExtensionBase is the first operation code available to registered
 	// control extensions.
