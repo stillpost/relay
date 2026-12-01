@@ -17,7 +17,7 @@ import (
 const (
 	chunkPlainMax    = 1 << 20
 	chunkSealedMax   = chunkPlainMax + 16 // AES-GCM tag
-	transferMaxCount = 2048               // 2 GiB per file in this profile
+	transferMaxCount = 1 << 32            // the nonce's 32-bit chunk index; no smaller per-file limit
 )
 
 func (s *Server) handleTransferPut(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
@@ -56,7 +56,7 @@ func (s *Server) handleTransferPut(req *request, body *cbor.Map, now time.Time) 
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
-	if used+int64(len(chunk)) > s.cfg.TransferQuota {
+	if s.cfg.TransferQuota > 0 && used+int64(len(chunk)) > s.cfg.TransferQuota {
 		return protocol.StatusTransferQuota, nil
 	}
 	// A repeated chunk (client retry) is accepted without overwriting.

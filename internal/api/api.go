@@ -82,7 +82,7 @@ type Config struct {
 	QueueMaxItems int           // per recipient device (§15.6)
 	QueueMaxBytes int64         // per recipient device
 	CallSignalTTL time.Duration // queue lifetime cap for CALL_SIGNAL (§16.1)
-	TransferQuota int64         // live attachment bytes per account (§14.5)
+	TransferQuota int64         // live attachment bytes per account (§14.5); 0 = default, negative = unlimited
 	// ICE issues STUN/TURN servers and credentials for calls (§16.7); nil
 	// when this relay offers none.
 	ICE interface {
@@ -109,7 +109,7 @@ func (c *Config) fill() {
 		c.CallSignalTTL = 90 * time.Second
 	}
 	if c.TransferQuota == 0 {
-		c.TransferQuota = 4 << 30
+		c.TransferQuota = 64 << 30
 	}
 	if c.Skew == 0 {
 		c.Skew = 120 * time.Second

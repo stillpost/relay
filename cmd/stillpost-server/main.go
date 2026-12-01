@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -46,6 +47,7 @@ func main() {
 		plaintext = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
 		storeKind = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
 		turnOn    = flag.Bool("turn", true, "run the STUN/TURN service for calls on the same port over UDP")
+		quota     = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
 		turnIP    = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
 	)
 	flag.Parse()
@@ -97,6 +99,11 @@ func main() {
 		RPID:    *rpID,
 		Origins: strings.Split(*origin, ","),
 	}
+	q, err := parseSize(*quota)
+	if err != nil {
+		log.Fatalf("-transfer-quota: %v", err)
+	}
+	cfg.TransferQuota = q
 	if *turnOn {
 		host, _, _ := net.SplitHostPort(*addr)
 		ip := *turnIP
@@ -232,4 +239,27 @@ func loadOrMakeCert(dataDir, certFile, keyFile, rpID string) (*tls.Certificate, 
 		return nil, nil, err
 	}
 	return &cert, key, nil
+}
+
+// parseSize reads "64GiB", "500MiB", "1TiB", "123" (bytes) or "unlimited" (-1).
+func parseSize(v string) (int64, error) {
+	v = strings.TrimSpace(strings.ToLower(v))
+	if v == "unlimited" || v == "none" {
+		return -1, nil
+	}
+	mult := int64(1)
+	for _, u := range []struct {
+		s string
+		m int64
+	}{{"tib", 1 << 40}, {"gib", 1 << 30}, {"mib", 1 << 20}, {"kib", 1 << 10}, {"tb", 1e12}, {"gb", 1e9}, {"mb", 1e6}, {"kb", 1e3}, {"b", 1}} {
+		if strings.HasSuffix(v, u.s) {
+			v, mult = strings.TrimSpace(strings.TrimSuffix(v, u.s)), u.m
+			break
+		}
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("not a size: %q", v)
+	}
+	return int64(n * float64(mult)), nil
 }
