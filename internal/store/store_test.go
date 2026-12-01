@@ -101,30 +101,6 @@ func testSeenReplayWindow(t *testing.T, st Store) {
 	}
 }
 
-func TestChallengeSingleUse(t *testing.T) { eachStore(t, testChallengeSingleUse) }
-
-func testChallengeSingleUse(t *testing.T, st Store) {
-	ch := bytes48(6)
-	if err := st.SaveChallenge(ch, base.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	ok, _ := st.TakeChallenge(ch, base)
-	if !ok {
-		t.Fatal("live challenge rejected")
-	}
-	ok, _ = st.TakeChallenge(ch, base)
-	if ok {
-		t.Fatal("challenge reuse accepted")
-	}
-	if err := st.SaveChallenge(ch, base.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	ok, _ = st.TakeChallenge(ch, base.Add(2*time.Minute))
-	if ok {
-		t.Fatal("expired challenge accepted")
-	}
-}
-
 func bytes48(b byte) []byte { return bytesN(b, 48) }
 func bytes16(b byte) []byte { return bytesN(b, 16) }
 

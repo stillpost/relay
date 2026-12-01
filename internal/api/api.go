@@ -26,19 +26,16 @@
 // descriptor.
 //
 // Draft profile constants (to be frozen in SPT-006 before production):
-// clock-skew window 120s, control-envelope maximum lifetime 600s, WebAuthn
-// challenge lifetime 120s, contact-bundle lifetime 600s, queue retention
-// 7 days, prekey maximum validity 14 days, replay window = queue retention
-// + skew, fetch cap 100, prekey pool cap 500, descriptor cache 10 minutes.
+// clock-skew window 120s, control-envelope maximum lifetime 600s,
+// contact-bundle lifetime 600s, queue retention 7 days, prekey maximum
+// validity 14 days, replay window = queue retention + skew, fetch cap 100,
+// prekey pool cap 500, descriptor cache 10 minutes.
 package api
 
 import (
 	"bytes"
 	"context"
 	"crypto/mldsa"
-	"crypto/rand"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -57,27 +54,27 @@ import (
 	"stillpost/server/internal/protocol"
 	"stillpost/server/internal/serverkeys"
 	"stillpost/server/internal/store"
-	"stillpost/server/internal/webauthn"
 )
 
 // Config carries the server profile. Zero-value fields are replaced by the
 // defaults documented above.
 type Config struct {
 	BaseURL string
-	RPID    string
-	Origin  string   // single allowed WebAuthn origin (kept for compatibility)
-	Origins []string // allowed WebAuthn client-app origins (§8; see README)
-	Clock   store.Clock
+	// RPID names this relay host. It once identified the WebAuthn
+	// relying party; the passkey mechanism is gone (§8), but the name
+	// still serves as the TURN realm (§16.7) and the internal TLS
+	// certificate common name.
+	RPID  string
+	Clock store.Clock
 
-	Skew         time.Duration // permitted clock skew
-	ControlTTL   time.Duration // max control/federation envelope lifetime
-	ChallengeTTL time.Duration
-	BundleTTL    time.Duration
-	QueueTTL     time.Duration
+	Skew       time.Duration // permitted clock skew
+	ControlTTL time.Duration // max control/federation envelope lifetime
+	BundleTTL  time.Duration
+	QueueTTL   time.Duration
 	PrekeyMaxTTL time.Duration
-	FetchCap     int
-	PrekeyCap    int
-	MaxBody      int64
+	FetchCap   int
+	PrekeyCap  int
+	MaxBody    int64
 
 	QueueMaxItems int           // per recipient device (§15.6)
 	QueueMaxBytes int64         // per recipient device
@@ -90,9 +87,8 @@ type Config struct {
 	}
 	ICEURLs []string
 
-	RequireUserVerification bool
-	RateMax                 int
-	RateWindow              time.Duration
+	RateMax    int
+	RateWindow time.Duration
 }
 
 func (c *Config) fill() {
@@ -116,9 +112,6 @@ func (c *Config) fill() {
 	}
 	if c.ControlTTL == 0 {
 		c.ControlTTL = 600 * time.Second
-	}
-	if c.ChallengeTTL == 0 {
-		c.ChallengeTTL = 120 * time.Second
 	}
 	if c.BundleTTL == 0 {
 		c.BundleTTL = 600 * time.Second
@@ -144,21 +137,6 @@ func (c *Config) fill() {
 	if c.RateWindow == 0 {
 		c.RateWindow = time.Minute
 	}
-	if len(c.Origins) == 0 && c.Origin != "" {
-		c.Origins = []string{c.Origin}
-	}
-}
-
-// originAllowed reports whether a WebAuthn clientData origin is one of the
-// configured client-app origins. The passkey ceremony runs in the client
-// app's page, so the origin is the app's, not the relay's.
-func (s *Server) originAllowed(o string) bool {
-	for _, a := range s.cfg.Origins {
-		if o == a {
-			return true
-		}
-	}
-	return false
 }
 
 // Server is the SPT control-plane HTTP handler.
@@ -353,10 +331,8 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handleFetch(req, body)
 	case protocol.OpAck:
 		return s.handleAck(req, body)
-	case protocol.OpAuthChallenge:
-		return s.handleAuthChallenge(req.dev.EncryptionSPKI, now)
-	case protocol.OpAuthAssert:
-		return s.handleAuthAssert(req, body, now)
+	case protocol.OpHandleCheck:
+		return s.handleHandleCheck(body)
 	case protocol.OpProfilePublish:
 		return s.handleProfilePublish(req, body, now)
 	case protocol.OpProfileAvatar:
@@ -408,19 +384,17 @@ func (s *Server) handleUnregistered(w http.ResponseWriter, req *request, now tim
 		return
 	}
 	switch op {
-	case protocol.OpAuthChallenge:
-		ekSPKI, wanted, err := protocol.ParseAuthChallenge(opBody)
-		if err != nil || ekSPKI == nil {
+	case protocol.OpHandleCheck:
+		// A pre-registration availability probe (§8): the reply is sealed
+		// to the encryption SPKI in the body, since the requester is
+		// unknown to the directory. Trusting that SPKI for response
+		// encryption alone is safe.
+		ekSPKI, wanted, err := protocol.ParseHandleCheck(opBody)
+		if err != nil || ekSPKI == nil || wanted == "" {
 			http.Error(w, "framing error", http.StatusBadRequest)
 			return
 		}
-		if wanted != "" {
-			if status := s.handleStatus(wanted); status != protocol.StatusOK {
-				s.reply(w, req.env, ekSPKI, status, nil, now)
-				return
-			}
-		}
-		status, body := s.handleAuthChallenge(ekSPKI, now)
+		status, body := s.handleHandleCheck(opBody)
 		s.reply(w, req.env, ekSPKI, status, body, now)
 		return
 	case protocol.OpRegister:
@@ -500,42 +474,6 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 		return
 	}
 
-	// WebAuthn registration ceremony.
-	var cd struct {
-		Type      string `json:"type"`
-		Challenge string `json:"challenge"`
-		Origin    string `json:"origin"`
-	}
-	if err := json.Unmarshal(reg.ClientDataJSON, &cd); err != nil || cd.Type != "webauthn.create" || !s.originAllowed(cd.Origin) {
-		reply(protocol.StatusPasskeyInvalid, nil)
-		return
-	}
-	chRaw, err := base64.RawURLEncoding.DecodeString(cd.Challenge)
-	if err != nil {
-		reply(protocol.StatusPasskeyInvalid, nil)
-		return
-	}
-	ok, err := s.st.TakeChallenge(chRaw, now)
-	if err != nil || !ok {
-		reply(protocol.StatusPasskeyInvalid, nil)
-		return
-	}
-	_, _, authData, err := webauthn.ParseAttestationObject(reg.Attestation)
-	if err != nil {
-		reply(protocol.StatusPasskeyInvalid, nil)
-		return
-	}
-	ad, err := webauthn.VerifyRegistration(s.cfg.RPID, authData, s.cfg.RequireUserVerification)
-	if err != nil {
-		reply(protocol.StatusPasskeyInvalid, nil)
-		return
-	}
-	credPEM, err := webauthn.MarshalPublicKey(ad.Cred.PublicKey)
-	if err != nil {
-		reply(protocol.StatusInternalError, nil)
-		return
-	}
-
 	// Username: requested or allocated (specification §8.4).
 	username := reg.Username
 	if username == "" {
@@ -594,15 +532,6 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 		reply(protocol.StatusAuthorizationFailed, nil)
 		return
 	}
-	if err := s.st.CredentialPut(accountID, &store.Credential{
-		ID:           ad.Cred.CredentialID,
-		PublicKeyPEM: credPEM,
-		Alg:          ad.Cred.Alg,
-		SignCount:    ad.SignCount,
-	}); err != nil {
-		reply(protocol.StatusInternalError, nil)
-		return
-	}
 	respBody, err := protocol.EncodeRegisterResponse(username, accountID, s.keys.DescriptorCOSE)
 	if err != nil {
 		reply(protocol.StatusInternalError, nil)
@@ -615,79 +544,25 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 // Handlers
 // ---------------------------------------------------------------------------
 
-func (s *Server) handleAuthChallenge(responseEKSPKI []byte, now time.Time) (uint64, *cbor.Map) {
-	ch := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, ch); err != nil {
-		return protocol.StatusInternalError, nil
-	}
-	if err := s.st.SaveChallenge(ch, now.Add(s.cfg.ChallengeTTL)); err != nil {
-		return protocol.StatusInternalError, nil
-	}
-	uv := uint64(0)
-	if s.cfg.RequireUserVerification {
-		uv = 1
-	}
-	body, err := protocol.EncodeAuthChallengeResponse(ch, s.cfg.RPID, uv, uint64(s.cfg.ChallengeTTL.Seconds()))
-	if err != nil {
-		return protocol.StatusInternalError, nil
-	}
-	return protocol.StatusOK, body
-}
-
-func (s *Server) handleAuthAssert(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
-	asrt, err := protocol.ParseAuthAssert(body)
-	if err != nil {
+// handleHandleCheck answers whether a requested handle is free (§8.4).
+// This is an availability check, not a reservation: registration
+// re-checks atomically under the same store, so a probe answer can be
+// stale by the time REGISTER arrives. The body is a handle-probe map
+// (label 0 encryption SPKI, label 1 wanted handle); the caller is
+// responsible for sealing the reply.
+func (s *Server) handleHandleCheck(body *cbor.Map) (uint64, *cbor.Map) {
+	_, wanted, err := protocol.ParseHandleCheck(body)
+	if err != nil || wanted == "" {
 		return protocol.StatusInvalidEnvelope, nil
 	}
-	acct, err := s.st.AccountByUsername(strings.ToLower(asrt.Username))
+	if st := s.handleStatus(wanted); st != protocol.StatusOK {
+		return st, nil
+	}
+	resp, err := protocol.EncodeHandleCheckResponse()
 	if err != nil {
-		return protocol.StatusAccountNotFound, nil
-	}
-	var cred *store.Credential
-	creds, _ := s.st.Credentials(acct.ID)
-	for _, c := range creds {
-		if string(c.ID) == string(asrt.CredentialID) {
-			cp := *c
-			cred = &cp
-			break
-		}
-	}
-	if cred == nil {
-		return protocol.StatusPasskeyInvalid, nil
-	}
-	// The assertion challenge must match a live stored challenge.
-	var cd struct {
-		Type      string `json:"type"`
-		Challenge string `json:"challenge"`
-		Origin    string `json:"origin"`
-	}
-	if err := json.Unmarshal(asrt.ClientDataJSON, &cd); err != nil || cd.Type != "webauthn.get" || !s.originAllowed(cd.Origin) {
-		return protocol.StatusPasskeyInvalid, nil
-	}
-	chRaw, err := base64.RawURLEncoding.DecodeString(cd.Challenge)
-	if err != nil {
-		return protocol.StatusPasskeyInvalid, nil
-	}
-	ok, err := s.st.TakeChallenge(chRaw, now)
-	if err != nil || !ok {
-		return protocol.StatusPasskeyInvalid, nil
-	}
-	pub, err := webauthn.ParsePublicKey(cred.PublicKeyPEM)
-	if err != nil {
-		return protocol.StatusPasskeyInvalid, nil
-	}
-	newCount, err := webauthn.VerifyAssertion(pub, s.cfg.RPID, cd.Origin, chRaw,
-		asrt.AuthenticatorData, asrt.ClientDataJSON, asrt.Signature, s.cfg.RequireUserVerification)
-	if err != nil {
-		return protocol.StatusPasskeyInvalid, nil
-	}
-	if newCount <= cred.SignCount {
-		return protocol.StatusPasskeyInvalid, nil // clone detection
-	}
-	if err := s.st.UpdateSignCount(acct.ID, cred.ID, newCount); err != nil {
 		return protocol.StatusInternalError, nil
 	}
-	return protocol.StatusOK, cbor.NewMap()
+	return protocol.StatusOK, resp
 }
 
 func (s *Server) handleLookup(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {

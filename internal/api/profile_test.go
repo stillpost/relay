@@ -50,8 +50,8 @@ func TestProfilePublishAndDistribution(t *testing.T) {
 	h := newHarness(t)
 	ida, _ := testkit.NewIdentity()
 	idb, _ := testkit.NewIdentity()
-	userA, _, _ := h.register(ida, 2)
-	userB, _, _ := h.register(idb, 1)
+	userA := h.register(ida, 2)
+	userB := h.register(idb, 1)
 	now := h.nowSec()
 
 	rec := signProfile(t, ida, 1, now, map[string]any{

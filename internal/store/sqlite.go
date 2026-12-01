@@ -64,16 +64,7 @@ CREATE TABLE IF NOT EXISTS queue (
 	UNIQUE (account, device, message_id)
 );
 CREATE INDEX IF NOT EXISTS queue_expiry ON queue (expires);
-CREATE TABLE IF NOT EXISTS challenges (ch BLOB PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS replay (k BLOB PRIMARY KEY, expires INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS credentials (
-	account BLOB NOT NULL,
-	id BLOB NOT NULL,
-	pem BLOB NOT NULL,
-	alg INTEGER NOT NULL,
-	sign_count INTEGER NOT NULL,
-	PRIMARY KEY (account, id)
-);
 CREATE TABLE IF NOT EXISTS transfers (
 	id BLOB PRIMARY KEY,
 	owner BLOB NOT NULL,
@@ -373,7 +364,6 @@ func (s *SQLiteStore) QueueSweep(now time.Time) (int, error) {
 	}
 	m, _ := res.RowsAffected()
 	for _, q := range []string{
-		`DELETE FROM challenges WHERE expires <= ?`,
 		`DELETE FROM replay WHERE expires <= ?`,
 		`DELETE FROM prekeys WHERE expires <= ?`,
 	} {
@@ -391,24 +381,6 @@ func (s *SQLiteStore) QueueStats(accountID, deviceID []byte, now time.Time) (int
 	return n, b.Int64, err
 }
 
-func (s *SQLiteStore) SaveChallenge(ch []byte, expiresAt time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO challenges (ch, expires) VALUES (?, ?) ON CONFLICT (ch) DO UPDATE SET expires = excluded.expires`, ch, ns(expiresAt))
-	return err
-}
-
-// TakeChallenge consumes a challenge exactly once.
-func (s *SQLiteStore) TakeChallenge(ch []byte, now time.Time) (bool, error) {
-	var exp int64
-	err := s.db.QueryRow(`DELETE FROM challenges WHERE ch = ? RETURNING expires`, ch).Scan(&exp)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return ns(now) < exp, nil
-}
-
 // Seen records key and reports whether it was already live, atomically.
 func (s *SQLiteStore) Seen(key []byte, window time.Duration, now time.Time) bool {
 	t := ns(now)
@@ -421,42 +393,6 @@ func (s *SQLiteStore) Seen(key []byte, window time.Duration, now time.Time) bool
 	}
 	n, _ := res.RowsAffected()
 	return n == 0
-}
-
-func (s *SQLiteStore) CredentialPut(accountID []byte, c *Credential) error {
-	_, err := s.db.Exec(`INSERT INTO credentials (account, id, pem, alg, sign_count) VALUES (?,?,?,?,?)`, accountID, c.ID, c.PublicKeyPEM, c.Alg, c.SignCount)
-	if isConstraint(err) {
-		return ErrExists
-	}
-	return err
-}
-
-func (s *SQLiteStore) Credentials(accountID []byte) ([]*Credential, error) {
-	rows, err := s.db.Query(`SELECT id, pem, alg, sign_count FROM credentials WHERE account = ?`, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*Credential{}
-	for rows.Next() {
-		c := &Credential{}
-		if err := rows.Scan(&c.ID, &c.PublicKeyPEM, &c.Alg, &c.SignCount); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
-func (s *SQLiteStore) UpdateSignCount(accountID, credentialID []byte, count uint32) error {
-	res, err := s.db.Exec(`UPDATE credentials SET sign_count = ? WHERE account = ? AND id = ?`, count, accountID, credentialID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 func (s *SQLiteStore) TransferCreate(t *Transfer) error {

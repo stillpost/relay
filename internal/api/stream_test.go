@@ -72,7 +72,7 @@ func TestStreamPushesAndKeepsAtLeastOnce(t *testing.T) {
 	ida, _ := testkit.NewIdentity()
 	idb, _ := testkit.NewIdentity()
 	h.register(ida, 1)
-	userB, _, _ := h.register(idb, 5)
+	userB := h.register(idb, 5)
 	l, _ := protocol.EncodeLookup(userB)
 
 	// One letter queued while B is offline: the subscription returns it.
@@ -152,7 +152,7 @@ func TestQueueQuota(t *testing.T) {
 	ida, _ := testkit.NewIdentity()
 	idb, _ := testkit.NewIdentity()
 	h.register(ida, 1)
-	userB, _, _ := h.register(idb, 5)
+	userB := h.register(idb, 5)
 	l, _ := protocol.EncodeLookup(userB)
 	conv, _ := cryptox.ConversationID(ida.AccountID, idb.AccountID)
 	var got []uint64
@@ -172,7 +172,7 @@ func TestCallSignalIsShortLived(t *testing.T) {
 	ida, _ := testkit.NewIdentity()
 	idb, _ := testkit.NewIdentity()
 	h.register(ida, 1)
-	userB, _, _ := h.register(idb, 2)
+	userB := h.register(idb, 2)
 	l, _ := protocol.EncodeLookup(userB)
 	_, lb := h.Do(ida, protocol.OpLookup, l)
 	// The envelope asks for ten minutes; the relay keeps a ring for 90 s.

@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"crypto/ecdsa"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -77,7 +76,6 @@ func newHarness(t *testing.T, opts ...func(*api.Config)) *harness {
 	cfg := api.Config{
 		BaseURL: baseURL,
 		RPID:    "localhost",
-		Origin:  baseURL,
 		Clock:   clock,
 	}
 	for _, o := range opts {
@@ -135,32 +133,25 @@ func (h *harness) Do(id *testkit.Identity, op uint64, body *cbor.Map) (uint64, *
 	return status, rbody
 }
 
-// register performs the full unregistered flow: challenge acquisition,
-// WebAuthn mock registration, account creation with initial prekeys. It
-// returns the allocated username and the retained credential key.
-func (h *harness) register(id *testkit.Identity, prekeys int) (username string, cred *ecdsa.PrivateKey, credID []byte) {
+// register performs the unregistered flow: handle probe (when a handle is
+// chosen) and account creation with initial prekeys. It returns the
+// allocated username.
+func (h *harness) register(id *testkit.Identity, prekeys int) string {
 	h.t.Helper()
 	return h.registerAs(id, prekeys, "")
 }
 
 // registerAs registers with a chosen handle ("" = private random alias).
-func (h *harness) registerAs(id *testkit.Identity, prekeys int, handle string) (username string, cred *ecdsa.PrivateKey, credID []byte) {
+func (h *harness) registerAs(id *testkit.Identity, prekeys int, handle string) string {
 	h.t.Helper()
-	chBody, err := protocol.EncodeAuthChallenge(id.EncryptionSPKI, handle)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	status, body := h.Do(id, protocol.OpAuthChallenge, chBody)
-	if status != protocol.StatusOK {
-		h.t.Fatalf("challenge: status %s", protocol.StatusName(status))
-	}
-	challenge, _, _, _, err := protocol.ParseAuthChallengeResponse(body)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	att, cd, cred, credID, err := testkit.MockRegistration("localhost", h.ts.URL, challenge)
-	if err != nil {
-		h.t.Fatal(err)
+	if handle != "" {
+		probe, err := protocol.EncodeHandleCheck(id.EncryptionSPKI, handle)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if status, _ := h.Do(id, protocol.OpHandleCheck, probe); status != protocol.StatusOK {
+			h.t.Fatalf("handle probe: status %s", protocol.StatusName(status))
+		}
 	}
 	manifest, err := id.Manifest(1, h.nowSec(), 30*24*time.Hour)
 	if err != nil {
@@ -181,14 +172,12 @@ func (h *harness) registerAs(id *testkit.Identity, prekeys int, handle string) (
 		SigningSPKI:    id.SigningSPKI,
 		EncryptionSPKI: id.EncryptionSPKI,
 		ManifestCOSE:   manifest,
-		Attestation:    att,
-		ClientDataJSON: cd,
 		Prekeys:        prekeyRecs,
 	})
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	status, body = h.Do(id, protocol.OpRegister, reg)
+	status, body := h.Do(id, protocol.OpRegister, reg)
 	if status != protocol.StatusOK {
 		h.t.Fatalf("register: status %s", protocol.StatusName(status))
 	}
@@ -199,7 +188,7 @@ func (h *harness) registerAs(id *testkit.Identity, prekeys int, handle string) (
 	if string(accountID) != string(id.AccountID) {
 		h.t.Fatal("server account ID does not match the client-derived account ID")
 	}
-	return username, cred, credID
+	return username
 }
 
 func lookupEntry(t *testing.T, body *cbor.Map) *protocol.ContactEntry {
@@ -283,8 +272,8 @@ func TestLocalMessagingFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _ = h.register(ida, 3)
-	userB, _, _ := h.register(idb, 3)
+	h.register(ida, 3)
+	userB := h.register(idb, 3)
 
 	lookup, err := protocol.EncodeLookup(userB)
 	if err != nil {
@@ -380,8 +369,8 @@ func TestRelayCannotDecryptPeerContent(t *testing.T) {
 	h := newHarness(t)
 	ida, _ := testkit.NewIdentity()
 	idb, _ := testkit.NewIdentity()
-	_, _, _ = h.register(ida, 1)
-	userB, _, _ := h.register(idb, 1)
+	h.register(ida, 1)
+	userB := h.register(idb, 1)
 	lookup, _ := protocol.EncodeLookup(userB)
 	_, body := h.Do(ida, protocol.OpLookup, lookup)
 	entry := lookupEntry(t, body)
@@ -407,48 +396,59 @@ func TestRelayCannotDecryptPeerContent(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Passkey authentication ceremony
+// Handle availability probe and the retired passkey operations
 // ---------------------------------------------------------------------------
 
-func TestAuthAssertionFlow(t *testing.T) {
+func TestHandleProbe(t *testing.T) {
 	h := newHarness(t)
 	ida, _ := testkit.NewIdentity()
-	username, cred, credID := h.register(ida, 0)
 
-	status, body := h.Do(ida, protocol.OpAuthChallenge, cbor.NewMap())
+	// A free handle probes OK with an empty body.
+	probe, _ := protocol.EncodeHandleCheck(ida.EncryptionSPKI, "probe-me")
+	status, body := h.Do(ida, protocol.OpHandleCheck, probe)
 	if status != protocol.StatusOK {
-		t.Fatalf("challenge: %s", protocol.StatusName(status))
+		t.Fatalf("free handle probe: %s", protocol.StatusName(status))
 	}
-	challenge, _, _, _, err := protocol.ParseAuthChallengeResponse(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cd, authData, sig, err := testkit.MockAssertion(cred, "localhost", h.ts.URL, challenge, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	asrt, err := protocol.EncodeAuthAssert(username, credID, cd, authData, sig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status, _ = h.Do(ida, protocol.OpAuthAssert, asrt); status != protocol.StatusOK {
-		t.Fatalf("assert: %s", protocol.StatusName(status))
+	if body == nil || len(body.Pairs) != 0 {
+		t.Fatal("probe reply is not an empty map")
 	}
 
-	// Replaying the same sign count is clone-detected (§8.5).
-	_, body = h.Do(ida, protocol.OpAuthChallenge, cbor.NewMap())
-	challenge2, _, _, _, err := protocol.ParseAuthChallengeResponse(body)
+	// Once registered the same handle is taken.
+	h.registerAs(ida, 0, "probe-me")
+	if status, _ := h.Do(ida, protocol.OpHandleCheck, probe); status != protocol.StatusUsernameUnavailable {
+		t.Fatalf("taken handle probe: %s", protocol.StatusName(status))
+	}
+
+	// The probe is an availability check, not a reservation: a second
+	// identity registering the handle still fails atomically at register.
+	idb, _ := testkit.NewIdentity()
+	reg, _ := protocol.EncodeRegister(&protocol.RegisterRequest{
+		Username: "probe-me", RootSPKI: idb.RootSPKI, DeviceID: idb.DeviceID,
+		SigningSPKI: idb.SigningSPKI, EncryptionSPKI: idb.EncryptionSPKI,
+		ManifestCOSE: mustManifest(h, idb),
+	})
+	if st, _ := h.Do(idb, protocol.OpRegister, reg); st != protocol.StatusUsernameUnavailable {
+		t.Fatalf("raced handle at register: %s", protocol.StatusName(st))
+	}
+
+	// A probe without a handle is a framing error.
+	if status, _ := h.Do(ida, protocol.OpHandleCheck, cbor.NewMap()); status != protocol.StatusInvalidEnvelope {
+		t.Fatalf("handle-less probe: %s", protocol.StatusName(status))
+	}
+
+	// Operation 8 (retired passkey assertion) fails closed without
+	// renumbering (§8.6, §30.1).
+	if status, _ := h.Do(ida, 8, cbor.NewMap()); status != protocol.StatusUnsupportedOperation {
+		t.Fatalf("retired op 8: %s", protocol.StatusName(status))
+	}
+}
+
+func mustManifest(h *harness, id *testkit.Identity) []byte {
+	manifest, err := id.Manifest(1, h.nowSec(), 24*time.Hour)
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	cd2, authData2, sig2, err := testkit.MockAssertion(cred, "localhost", h.ts.URL, challenge2, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	asrt2, _ := protocol.EncodeAuthAssert(username, credID, cd2, authData2, sig2)
-	if status, _ = h.Do(ida, protocol.OpAuthAssert, asrt2); status != protocol.StatusPasskeyInvalid {
-		t.Fatalf("clone assertion accepted: %s", protocol.StatusName(status))
-	}
+	return manifest
 }
 
 // ---------------------------------------------------------------------------
@@ -471,9 +471,9 @@ func TestMultiRelayAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	userA1, _, _ := h1.register(ida, 3)
-	userA2, _, _ := h2.register(ida, 3) // same account-root, second relay
-	userB, _, _ := h2.register(idb, 3)
+	userA1 := h1.register(ida, 3)
+	userA2 := h2.register(ida, 3) // same account-root, second relay
+	userB := h2.register(idb, 3)
 	if userA1 == userA2 {
 		t.Log("note: both relays allocated the same username for the shared root")
 	}
@@ -583,7 +583,7 @@ func TestMultiRelayAccounts(t *testing.T) {
 func TestReservedFederationClassFailsClosed(t *testing.T) {
 	h := newHarness(t)
 	ida, _ := testkit.NewIdentity()
-	_, _, _ = h.register(ida, 0)
+	h.register(ida, 0)
 
 	payload, err := protocol.EncodeControl(99, cbor.NewMap())
 	if err != nil {
@@ -624,8 +624,8 @@ func TestFetchCarriesSenderBundle(t *testing.T) {
 	h := newHarness(t)
 	ida, _ := testkit.NewIdentity()
 	idb, _ := testkit.NewIdentity()
-	userA, _, _ := h.register(ida, 1)
-	userB, _, _ := h.register(idb, 1)
+	userA := h.register(ida, 1)
+	userB := h.register(idb, 1)
 	lookup, _ := protocol.EncodeLookup(userB)
 	_, body := h.Do(ida, protocol.OpLookup, lookup)
 	entry := lookupEntry(t, body)
@@ -669,13 +669,13 @@ func TestCORSPreflight(t *testing.T) {
 	}
 }
 
-// challengeStatus requests an unregistered challenge naming a handle and
-// returns the semantic status.
-func (h *harness) challengeStatus(handle string) uint64 {
+// handleProbeStatus sends an unregistered handle probe and returns the
+// semantic status.
+func (h *harness) handleProbeStatus(handle string) uint64 {
 	h.t.Helper()
 	id, _ := testkit.NewIdentity()
-	body, _ := protocol.EncodeAuthChallenge(id.EncryptionSPKI, handle)
-	status, _ := h.Do(id, protocol.OpAuthChallenge, body)
+	body, _ := protocol.EncodeHandleCheck(id.EncryptionSPKI, handle)
+	status, _ := h.Do(id, protocol.OpHandleCheck, body)
 	return status
 }
 
@@ -684,25 +684,25 @@ func TestChosenHandles(t *testing.T) {
 	ida, _ := testkit.NewIdentity()
 	idb, _ := testkit.NewIdentity()
 
-	user, _, _ := h.registerAs(ida, 1, "Rajdeep.M")
+	user := h.registerAs(ida, 1, "Rajdeep.M")
 	if user != "rajdeep.m" {
 		t.Fatalf("handle not normalised to lowercase: %q", user)
 	}
 	// A private random alias is still allocated when no handle is given.
-	if rnd, _, _ := h.register(idb, 1); len(rnd) != 39 {
+	if rnd := h.register(idb, 1); len(rnd) != 39 {
 		t.Fatalf("random alias has length %d, want 39", len(rnd))
 	}
 
-	// Taken handles are refused at challenge time, before any passkey.
-	if st := h.challengeStatus("RAJDEEP.M"); st != protocol.StatusUsernameUnavailable {
-		t.Fatalf("taken handle at challenge: %s", protocol.StatusName(st))
+	// Taken handles are refused at probe time, before any registration work.
+	if st := h.handleProbeStatus("RAJDEEP.M"); st != protocol.StatusUsernameUnavailable {
+		t.Fatalf("taken handle at probe: %s", protocol.StatusName(st))
 	}
-	if st := h.challengeStatus("free-name"); st != protocol.StatusOK {
-		t.Fatalf("free handle at challenge: %s", protocol.StatusName(st))
+	if st := h.handleProbeStatus("free-name"); st != protocol.StatusOK {
+		t.Fatalf("free handle at probe: %s", protocol.StatusName(st))
 	}
 	for _, bad := range []string{"ab", "-dash", "dot.", "has space", "emoji😀", "toolong-toolong-toolong-toolong-x"} {
-		if st := h.challengeStatus(bad); st != protocol.StatusInvalidEnvelope {
-			t.Fatalf("invalid handle %q accepted at challenge: %s", bad, protocol.StatusName(st))
+		if st := h.handleProbeStatus(bad); st != protocol.StatusInvalidEnvelope {
+			t.Fatalf("invalid handle %q accepted at probe: %s", bad, protocol.StatusName(st))
 		}
 	}
 
@@ -715,28 +715,24 @@ func TestChosenHandles(t *testing.T) {
 	}
 }
 
-// TestHandleRaceRejectedAtRegister: a handle that was free at challenge
-// time but taken before registration is refused atomically at register.
+// TestHandleRaceRejectedAtRegister: a handle that was free at probe time
+// but taken before registration is refused atomically at register.
 func TestHandleRaceRejectedAtRegister(t *testing.T) {
 	h := newHarness(t)
 	late, _ := testkit.NewIdentity()
-	chBody, _ := protocol.EncodeAuthChallenge(late.EncryptionSPKI, "contested")
-	st, body := h.Do(late, protocol.OpAuthChallenge, chBody)
-	if st != protocol.StatusOK {
-		t.Fatalf("challenge: %s", protocol.StatusName(st))
+	chBody, _ := protocol.EncodeHandleCheck(late.EncryptionSPKI, "contested")
+	if st, _ := h.Do(late, protocol.OpHandleCheck, chBody); st != protocol.StatusOK {
+		t.Fatalf("probe: %s", protocol.StatusName(st))
 	}
-	challenge, _, _, _, _ := protocol.ParseAuthChallengeResponse(body)
 
 	// Someone else takes the handle in between.
 	first, _ := testkit.NewIdentity()
 	h.registerAs(first, 0, "contested")
 
-	att, cd, _, _, _ := testkit.MockRegistration("localhost", h.ts.URL, challenge)
-	manifest, _ := late.Manifest(1, h.nowSec(), 24*time.Hour)
 	reg, _ := protocol.EncodeRegister(&protocol.RegisterRequest{
 		Username: "contested", RootSPKI: late.RootSPKI, DeviceID: late.DeviceID,
 		SigningSPKI: late.SigningSPKI, EncryptionSPKI: late.EncryptionSPKI,
-		ManifestCOSE: manifest, Attestation: att, ClientDataJSON: cd,
+		ManifestCOSE: mustManifest(h, late),
 	})
 	if st, _ := h.Do(late, protocol.OpRegister, reg); st != protocol.StatusUsernameUnavailable {
 		t.Fatalf("raced handle at register: %s", protocol.StatusName(st))

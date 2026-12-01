@@ -40,8 +40,7 @@ func main() {
 		addr       = flag.String("addr", ":8443", "listen address")
 		dataDir    = flag.String("data", "./data", "data directory for server keys and state")
 		baseURL    = flag.String("base-url", "", "public base URL, e.g. https://spt.example.org")
-		rpID       = flag.String("rp-id", "localhost", "WebAuthn relying-party ID")
-		origin     = flag.String("origin", "", "comma-separated allowed WebAuthn client-app origins (default: base URL)")
+		rpID       = flag.String("rp-id", "localhost", "relay host name: TURN realm (§16.7) and TLS certificate common name")
 		certFile   = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
 		keyFile    = flag.String("tls-key", "", "TLS private key PEM")
 		plaintext  = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
@@ -71,9 +70,6 @@ func main() {
 		}
 		*baseURL = scheme + "://" + net.JoinHostPort(host, port)
 	}
-	if *origin == "" {
-		*origin = *baseURL
-	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		log.Fatalf("data directory: %v", err)
 	}
@@ -100,7 +96,6 @@ func main() {
 	cfg := api.Config{
 		BaseURL: *baseURL,
 		RPID:    *rpID,
-		Origins: strings.Split(*origin, ","),
 	}
 	q, err := parseSize(*quota)
 	if err != nil {
@@ -157,7 +152,7 @@ func main() {
 	fmt.Printf("Stillpost Server (SPT/1)\n")
 	fmt.Printf("  server id:      %s\n", hex.EncodeToString(keys.ServerID))
 	fmt.Printf("  base URL:       %s\n", *baseURL)
-	fmt.Printf("  WebAuthn RP ID: %s (origin %s)\n", *rpID, *origin)
+	fmt.Printf("  relay host:     %s (TURN realm)\n", *rpID)
 	fmt.Printf("  endpoints:      GET %s/v1/descriptor  POST %s/v1/control  GET %s/v1/stream (WebSocket)\n", *baseURL, *baseURL, *baseURL)
 	fmt.Printf("  store:          %s\n", *storeKind)
 

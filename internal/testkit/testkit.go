@@ -1,20 +1,14 @@
 // Package testkit builds full SPT/1 client-side material for tests and
 // conformance fixtures: account identities, manifests, prekey records,
-// control and peer envelopes, and a deterministic WebAuthn registration
-// mock. It is the "second independent implementation" side of the Phase 0
-// exit gate (product plan §10): fixtures produced through this kit must be
-// accepted by the server, and server-produced fixtures must verify here.
+// control and peer envelopes. It is the "second independent
+// implementation" side of the Phase 0 exit gate (product plan §10):
+// fixtures produced through this kit must be accepted by the server, and
+// server-produced fixtures must verify here.
 package testkit
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/mlkem"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -302,92 +296,6 @@ func OpenPeerMessage(blob []byte, id *Identity, senderSigningSPKI []byte) (paylo
 		}
 	}
 	return nil, nil, fmt.Errorf("testkit: no tracked prekey decrypts this message")
-}
-
-// ---------------------------------------------------------------------------
-// WebAuthn registration mock
-// ---------------------------------------------------------------------------
-
-// MockRegistration builds a syntactically valid WebAuthn
-// attestationObject/clientDataJSON pair for the given challenge, with an
-// ES256 credential key the test retains. This exercises the server's
-// ceremony checks (challenge freshness, origin, RP ID hash, flags, COSE
-// key); attestation-statement signature verification is explicitly a
-// baseline TODO (SPT-004).
-func MockRegistration(rpID, origin string, challenge []byte) (attestationObject, clientDataJSON []byte, cred *ecdsa.PrivateKey, credentialID []byte, err error) {
-	cred, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	credentialID, err = rand16()
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	x := cred.PublicKey.X.FillBytes(make([]byte, 32))
-	y := cred.PublicKey.Y.FillBytes(make([]byte, 32))
-	coseKey := cbor.NewMap(
-		cbor.KV{Key: int64(1), Val: uint64(2)},  // kty: EC2
-		cbor.KV{Key: int64(3), Val: int64(-7)},  // alg: ES256
-		cbor.KV{Key: int64(-1), Val: uint64(1)}, // crv: P-256
-		cbor.KV{Key: int64(-2), Val: x},         // x
-		cbor.KV{Key: int64(-3), Val: y},         // y
-	)
-	keyBytes, err := cbor.Encode(coseKey)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	rpHash := sha256.Sum256([]byte(rpID))
-	authData := make([]byte, 0, 37+2+len(credentialID)+len(keyBytes))
-	authData = append(authData, rpHash[:]...)
-	authData = append(authData, 0x01|0x40)           // UP | AT
-	authData = append(authData, 0, 0, 0, 0)          // sign count 0
-	authData = append(authData, make([]byte, 16)...) // AAGUID
-	authData = append(authData, byte(len(credentialID)>>8), byte(len(credentialID)))
-	authData = append(authData, credentialID...)
-	authData = append(authData, keyBytes...)
-
-	attObj, err := cbor.Encode(cbor.NewMap(
-		cbor.KV{Key: "fmt", Val: "none"},
-		cbor.KV{Key: "attStmt", Val: cbor.NewMap()},
-		cbor.KV{Key: "authData", Val: authData},
-	))
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	cd, err := json.Marshal(map[string]string{
-		"type":      "webauthn.create",
-		"challenge": base64.RawURLEncoding.EncodeToString(challenge),
-		"origin":    origin,
-	})
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	return attObj, cd, cred, credentialID, nil
-}
-
-// MockAssertion builds a WebAuthn assertion over the given challenge for a
-// credential key produced by MockRegistration.
-func MockAssertion(cred *ecdsa.PrivateKey, rpID, origin string, challenge []byte, signCount uint32) (clientDataJSON, authenticatorData, signature []byte, err error) {
-	rpHash := sha256.Sum256([]byte(rpID))
-	authData := make([]byte, 0, 37)
-	authData = append(authData, rpHash[:]...)
-	authData = append(authData, 0x01) // UP
-	authData = append(authData, byte(signCount>>24), byte(signCount>>16), byte(signCount>>8), byte(signCount))
-	cd, err := json.Marshal(map[string]string{
-		"type":      "webauthn.get",
-		"challenge": base64.RawURLEncoding.EncodeToString(challenge),
-		"origin":    origin,
-	})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	cdHash := sha256.Sum256(cd)
-	digest := sha256.Sum256(append(append([]byte(nil), authData...), cdHash[:]...))
-	sig, err := ecdsa.SignASN1(rand.Reader, cred, digest[:])
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return cd, authData, sig, nil
 }
 
 var _ = fmt.Sprintf // keep fmt for future deterministic-variant helpers

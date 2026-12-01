@@ -51,14 +51,6 @@ type Device struct {
 	AddedAt        time.Time
 }
 
-// Credential is a WebAuthn passkey credential record (public data only).
-type Credential struct {
-	ID           []byte
-	PublicKeyPEM []byte
-	Alg          int64
-	SignCount    uint32
-}
-
 // Account is a registered account record.
 type Account struct {
 	ID            []byte
@@ -139,7 +131,7 @@ type Store interface {
 	QueueFetch(accountID, deviceID []byte, max int, now time.Time) ([]*QueueItem, error)
 	QueueAck(accountID, deviceID, messageID []byte) (bool, error)
 	// QueueSweep deletes every expired queue entry, transfer (with its
-	// chunks), challenge, prekey, and replay record (§15.2, §14.6).
+	// chunks), prekey, and replay record (§15.2, §14.6).
 	QueueSweep(now time.Time) (int, error)
 	// QueueStats reports live queued entries and bytes for one device.
 	QueueStats(accountID, deviceID []byte, now time.Time) (count int, bytes int64, err error)
@@ -154,18 +146,9 @@ type Store interface {
 	// TransferUsage is the live stored bytes owned by an account.
 	TransferUsage(owner []byte, now time.Time) (int64, error)
 
-	// WebAuthn challenges (single-use).
-	SaveChallenge(ch []byte, expiresAt time.Time) error
-	TakeChallenge(ch []byte, now time.Time) (bool, error)
-
 	// Replay/deduplication: reports whether key was already seen within the
 	// window, and records it.
 	Seen(key []byte, window time.Duration, now time.Time) bool
-
-	// Credentials.
-	CredentialPut(accountID []byte, c *Credential) error
-	Credentials(accountID []byte) ([]*Credential, error)
-	UpdateSignCount(accountID, credentialID []byte, count uint32) error
 }
 
 // ---------------------------------------------------------------------------
@@ -182,12 +165,10 @@ type MemStore struct {
 	devices        map[deviceKey]*Device
 	devicesByKID   map[string]*Device
 	prekeys        map[deviceKey][]*PrekeyRec
-	queue          map[deviceKey][]*QueueItem
-	challenges     map[string]time.Time
-	replay         map[string]time.Time
-	creds          map[string][]*Credential
-	transfers      map[string]*Transfer
-	chunks         map[string][]byte // transfer hex + ":" + index
+	queue         map[deviceKey][]*QueueItem
+	replay        map[string]time.Time
+	transfers     map[string]*Transfer
+	chunks        map[string][]byte // transfer hex + ":" + index
 }
 
 // NewMemStore builds an empty in-memory store.
@@ -199,9 +180,7 @@ func NewMemStore() *MemStore {
 		devicesByKID:   map[string]*Device{},
 		prekeys:        map[deviceKey][]*PrekeyRec{},
 		queue:          map[deviceKey][]*QueueItem{},
-		challenges:     map[string]time.Time{},
 		replay:         map[string]time.Time{},
-		creds:          map[string][]*Credential{},
 		transfers:      map[string]*Transfer{},
 		chunks:         map[string][]byte{},
 	}
@@ -472,15 +451,10 @@ func (s *MemStore) QueueSweep(now time.Time) (int, error) {
 		}
 		s.queue[dk] = kept
 	}
-	// Also expire stale replay entries, challenges, prekeys and transfers.
+	// Also expire stale replay entries, prekeys and transfers.
 	for k, exp := range s.replay {
 		if !now.Before(exp) {
 			delete(s.replay, k)
-		}
-	}
-	for k, exp := range s.challenges {
-		if !now.Before(exp) {
-			delete(s.challenges, k)
 		}
 	}
 	for dk, pool := range s.prekeys {
@@ -581,25 +555,6 @@ func (s *MemStore) TransferUsage(owner []byte, now time.Time) (int64, error) {
 	return b, nil
 }
 
-func (s *MemStore) SaveChallenge(ch []byte, expiresAt time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.challenges[h(ch)] = expiresAt
-	return nil
-}
-
-func (s *MemStore) TakeChallenge(ch []byte, now time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := h(ch)
-	exp, ok := s.challenges[k]
-	if !ok {
-		return false, nil
-	}
-	delete(s.challenges, k)
-	return now.Before(exp), nil
-}
-
 func (s *MemStore) Seen(key []byte, window time.Duration, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -609,41 +564,4 @@ func (s *MemStore) Seen(key []byte, window time.Duration, now time.Time) bool {
 	}
 	s.replay[k] = now.Add(window)
 	return false
-}
-
-func (s *MemStore) CredentialPut(accountID []byte, c *Credential) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := h(accountID)
-	for _, existing := range s.creds[id] {
-		if h(existing.ID) == h(c.ID) {
-			return ErrExists
-		}
-	}
-	cp := *c
-	s.creds[id] = append(s.creds[id], &cp)
-	return nil
-}
-
-func (s *MemStore) Credentials(accountID []byte) ([]*Credential, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]*Credential, 0, len(s.creds[h(accountID)]))
-	for _, c := range s.creds[h(accountID)] {
-		cp := *c
-		out = append(out, &cp)
-	}
-	return out, nil
-}
-
-func (s *MemStore) UpdateSignCount(accountID, credentialID []byte, count uint32) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, c := range s.creds[h(accountID)] {
-		if h(c.ID) == h(credentialID) {
-			c.SignCount = count
-			return nil
-		}
-	}
-	return ErrNotFound
 }
