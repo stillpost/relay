@@ -74,10 +74,11 @@ const (
 	OpPrekeyUpload  uint64 = 3
 	OpSend          uint64 = 4
 	OpFetch         uint64 = 5
-	OpAck           uint64 = 6
-	OpAuthChallenge uint64 = 7
-	OpAuthAssert    uint64 = 8
-	OpSubscribe     uint64 = 11 // stream only (§15.5)
+	OpAck         uint64 = 6
+	OpHandleCheck uint64 = 7 // handle availability probe (formerly AUTH_CHALLENGE)
+	// 8 is retired: it was the passkey assertion operation, which no longer
+	// exists (§8). Codes are never reused, so 8 stays reserved.
+	OpSubscribe   uint64 = 11 // stream only (§15.5)
 	OpTransferPut   uint64 = 12 // attachment chunk upload (§14.5)
 	OpTransferGet   uint64 = 13 // attachment chunk download
 	OpICEServers    uint64 = 14 // STUN/TURN for calls (§16.7)
@@ -121,8 +122,8 @@ const (
 	StatusPrekeyAlreadyReserved uint64 = 9
 	StatusDeviceRevoked         uint64 = 10
 	StatusAccountNotFound       uint64 = 11
-	StatusPasskeyInvalid        uint64 = 12
-	StatusAuthorizationFailed   uint64 = 13
+	// 12 is retired: it was PASSKEY_INVALID. Codes are never reused.
+	StatusAuthorizationFailed uint64 = 13
 	StatusAttachmentInvalid     uint64 = 14
 	StatusAttachmentExpired     uint64 = 15
 	StatusServerMismatch        uint64 = 16
@@ -165,8 +166,6 @@ func StatusName(s uint64) string {
 		return "DEVICE_REVOKED"
 	case StatusAccountNotFound:
 		return "ACCOUNT_NOT_FOUND"
-	case StatusPasskeyInvalid:
-		return "PASSKEY_INVALID"
 	case StatusAuthorizationFailed:
 		return "AUTHORIZATION_FAILED"
 	case StatusAttachmentInvalid:
@@ -266,16 +265,13 @@ type RegisterRequest struct {
 	SigningSPKI    []byte
 	EncryptionSPKI []byte
 	ManifestCOSE   []byte
-	Attestation    []byte // WebAuthn attestationObject
-	ClientDataJSON []byte // WebAuthn clientDataJSON
 	Prekeys        [][]byte
 }
 
 // EncodeRegister serialises a registration body.
 func EncodeRegister(r *RegisterRequest) (*cbor.Map, error) {
 	if len(r.RootSPKI) == 0 || len(r.DeviceID) != 16 || len(r.SigningSPKI) == 0 ||
-		len(r.EncryptionSPKI) == 0 || len(r.ManifestCOSE) == 0 ||
-		len(r.Attestation) == 0 || len(r.ClientDataJSON) == 0 {
+		len(r.EncryptionSPKI) == 0 || len(r.ManifestCOSE) == 0 {
 		return nil, errors.New("protocol: register body missing required fields")
 	}
 	prekeys := make([]any, 0, len(r.Prekeys))
@@ -289,13 +285,12 @@ func EncodeRegister(r *RegisterRequest) (*cbor.Map, error) {
 		cbor.KV{Key: uint64(3), Val: r.SigningSPKI},
 		cbor.KV{Key: uint64(4), Val: r.EncryptionSPKI},
 		cbor.KV{Key: uint64(5), Val: r.ManifestCOSE},
-		cbor.KV{Key: uint64(6), Val: r.Attestation},
-		cbor.KV{Key: uint64(7), Val: r.ClientDataJSON},
 		cbor.KV{Key: uint64(8), Val: prekeys},
 	), nil
 }
 
-// ParseRegister strictly decodes a registration body.
+// ParseRegister strictly decodes a registration body. Labels 6 and 7 are
+// reserved (they carried the retired WebAuthn attestation and client data).
 func ParseRegister(m *cbor.Map) (*RegisterRequest, error) {
 	get := func(label uint64) ([]byte, error) {
 		v, ok := m.GetUint(label)
@@ -317,7 +312,7 @@ func ParseRegister(m *cbor.Map) (*RegisterRequest, error) {
 	}
 	for label, dst := range map[uint64]*[]byte{
 		1: &r.RootSPKI, 2: &r.DeviceID, 3: &r.SigningSPKI, 4: &r.EncryptionSPKI,
-		5: &r.ManifestCOSE, 6: &r.Attestation, 7: &r.ClientDataJSON,
+		5: &r.ManifestCOSE,
 	} {
 		b, err := get(label)
 		if err != nil {
@@ -864,20 +859,23 @@ func EncodeAckResponse(deleted uint64) (*cbor.Map, error) {
 func ParseAckResponse(m *cbor.Map) (uint64, error) { return emGetUint(m, 0) }
 
 // ---------------------------------------------------------------------------
-// Passkey authentication
+// Handle availability probe (operation 7)
 // ---------------------------------------------------------------------------
 
-// EncodeAuthChallenge builds an authentication-challenge request body. The
-// encryption SPKI is required from unregistered devices so the server can
-// encrypt its response (the requester is otherwise unknown to the
-// directory). Trusting it only for response encryption is safe: a wrong
-// SPKI merely renders the response unreadable to the requester.
+// EncodeHandleCheck builds a handle-probe request body. The encryption
+// SPKI is required from unregistered devices so the server can encrypt its
+// response (the requester is otherwise unknown to the directory). Trusting
+// it only for response encryption is safe: a wrong SPKI merely renders the
+// response unreadable to the requester.
 //
-// An unregistered device may also name the handle it intends to register
-// (label 1) so the relay can refuse a taken handle before a passkey is
-// created. This is an availability check, not a reservation; registration
-// re-checks atomically.
-func EncodeAuthChallenge(encryptionSPKI []byte, wantedHandle string) (*cbor.Map, error) {
+// The probe names the handle a device intends to register (label 1) so the
+// relay can refuse a taken handle before any work is done. This is an
+// availability check, not a reservation; registration re-checks
+// atomically.
+//
+// Operation 7 was once the WebAuthn challenge operation; the body shape is
+// unchanged, but the reply no longer carries a challenge (§8).
+func EncodeHandleCheck(encryptionSPKI []byte, wantedHandle string) (*cbor.Map, error) {
 	pairs := []cbor.KV{}
 	if encryptionSPKI != nil {
 		pairs = append(pairs, cbor.KV{Key: uint64(0), Val: encryptionSPKI})
@@ -888,8 +886,8 @@ func EncodeAuthChallenge(encryptionSPKI []byte, wantedHandle string) (*cbor.Map,
 	return cbor.NewMap(pairs...), nil
 }
 
-// ParseAuthChallenge decodes an authentication-challenge body.
-func ParseAuthChallenge(m *cbor.Map) (encryptionSPKI []byte, wantedHandle string, err error) {
+// ParseHandleCheck decodes a handle-probe body.
+func ParseHandleCheck(m *cbor.Map) (encryptionSPKI []byte, wantedHandle string, err error) {
 	if v, ok := m.GetUint(0); ok {
 		if encryptionSPKI, err = cbor.AsBytes(v); err != nil {
 			return nil, "", err
@@ -903,77 +901,10 @@ func ParseAuthChallenge(m *cbor.Map) (encryptionSPKI []byte, wantedHandle string
 	return encryptionSPKI, wantedHandle, nil
 }
 
-// EncodeAuthChallengeResponse builds the challenge response body.
-func EncodeAuthChallengeResponse(challenge []byte, rpID string, userVerification, timeoutSeconds uint64) (*cbor.Map, error) {
-	return cbor.NewMap(
-		cbor.KV{Key: uint64(0), Val: challenge},
-		cbor.KV{Key: uint64(1), Val: rpID},
-		cbor.KV{Key: uint64(2), Val: userVerification},
-		cbor.KV{Key: uint64(3), Val: timeoutSeconds},
-	), nil
-}
-
-// ParseAuthChallengeResponse decodes the challenge response body.
-func ParseAuthChallengeResponse(m *cbor.Map) (challenge []byte, rpID string, userVerification, timeoutSeconds uint64, err error) {
-	if challenge, err = emGetBytes(m, 0); err != nil {
-		return
-	}
-	if v, ok := m.GetUint(1); !ok {
-		err = errors.New("protocol: challenge response missing rp id")
-		return
-	} else if rpID, err = cbor.AsText(v); err != nil {
-		return
-	}
-	if userVerification, err = emGetUint(m, 2); err != nil {
-		return
-	}
-	timeoutSeconds, err = emGetUint(m, 3)
-	return
-}
-
-// EncodeAuthAssert builds an assertion body.
-func EncodeAuthAssert(username string, credentialID, clientDataJSON, authenticatorData, signature []byte) (*cbor.Map, error) {
-	return cbor.NewMap(
-		cbor.KV{Key: uint64(0), Val: username},
-		cbor.KV{Key: uint64(1), Val: credentialID},
-		cbor.KV{Key: uint64(2), Val: clientDataJSON},
-		cbor.KV{Key: uint64(3), Val: authenticatorData},
-		cbor.KV{Key: uint64(4), Val: signature},
-	), nil
-}
-
-// AuthAssert is a decoded assertion body.
-type AuthAssert struct {
-	Username          string
-	CredentialID      []byte
-	ClientDataJSON    []byte
-	AuthenticatorData []byte
-	Signature         []byte
-}
-
-// ParseAuthAssert decodes an assertion body.
-func ParseAuthAssert(m *cbor.Map) (*AuthAssert, error) {
-	a := &AuthAssert{}
-	var err error
-	if v, ok := m.GetUint(0); !ok {
-		return nil, errors.New("protocol: assert body missing username")
-	} else if a.Username, err = cbor.AsText(v); err != nil {
-		return nil, err
-	}
-	if a.CredentialID, err = emGetBytes(m, 1); err != nil {
-		return nil, err
-	}
-	if a.ClientDataJSON, err = emGetBytes(m, 2); err != nil {
-		return nil, err
-	}
-	if a.AuthenticatorData, err = emGetBytes(m, 3); err != nil {
-		return nil, err
-	}
-	if a.Signature, err = emGetBytes(m, 4); err != nil {
-		return nil, err
-	}
-	return a, nil
-}
+// EncodeHandleCheckResponse builds the probe reply: an empty map on
+// success (the handle is free), or an error status such as
+// USERNAME_UNAVAILABLE otherwise.
+func EncodeHandleCheckResponse() (*cbor.Map, error) { return cbor.NewMap(), nil }
 
 // ---------------------------------------------------------------------------
 // Peer message payload (inside the recipient-encrypted CMS)
