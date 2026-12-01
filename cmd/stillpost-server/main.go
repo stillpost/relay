@@ -37,18 +37,21 @@ import (
 
 func main() {
 	var (
-		addr      = flag.String("addr", ":8443", "listen address")
-		dataDir   = flag.String("data", "./data", "data directory for server keys and state")
-		baseURL   = flag.String("base-url", "", "public base URL, e.g. https://spt.example.org")
-		rpID      = flag.String("rp-id", "localhost", "WebAuthn relying-party ID")
-		origin    = flag.String("origin", "", "comma-separated allowed WebAuthn client-app origins (default: base URL)")
-		certFile  = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
-		keyFile   = flag.String("tls-key", "", "TLS private key PEM")
-		plaintext = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
-		storeKind = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
-		turnOn    = flag.Bool("turn", true, "run the STUN/TURN service for calls on the same port over UDP")
-		quota     = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
-		turnIP    = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
+		addr       = flag.String("addr", ":8443", "listen address")
+		dataDir    = flag.String("data", "./data", "data directory for server keys and state")
+		baseURL    = flag.String("base-url", "", "public base URL, e.g. https://spt.example.org")
+		rpID       = flag.String("rp-id", "localhost", "WebAuthn relying-party ID")
+		origin     = flag.String("origin", "", "comma-separated allowed WebAuthn client-app origins (default: base URL)")
+		certFile   = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
+		keyFile    = flag.String("tls-key", "", "TLS private key PEM")
+		plaintext  = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
+		storeKind  = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
+		turnOn     = flag.Bool("turn", true, "run the STUN/TURN service for calls on the same port over UDP")
+		quota      = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
+		turnListen = flag.String("turn-listen", "", "UDP host:port for STUN/TURN (default: the listen address); on Fly.io use fly-global-services:3478")
+		turnBind   = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
+		turnPorts  = flag.String("turn-ports", "", "UDP port range for relayed media, e.g. 50000-50100 (default: any)")
+		turnIP     = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
 	)
 	flag.Parse()
 
@@ -117,7 +120,20 @@ func main() {
 		if u, err := url.Parse(*baseURL); err == nil && u.Hostname() != "" {
 			advertise = u.Hostname()
 		}
-		svc, err := ice.Start(*addr, ip, *rpID, advertise)
+		o := ice.Options{Listen: *addr, RelayIP: ip, Realm: *rpID, AdvertiseHost: advertise, RelayBind: *turnBind}
+		if *turnListen != "" {
+			o.Listen = *turnListen
+		}
+		if *turnPorts != "" {
+			lo, hi, ok := strings.Cut(*turnPorts, "-")
+			l, e1 := strconv.ParseUint(lo, 10, 16)
+			h, e2 := strconv.ParseUint(hi, 10, 16)
+			if !ok || e1 != nil || e2 != nil || l == 0 || h < l {
+				log.Fatalf("-turn-ports: want MIN-MAX, e.g. 50000-50100")
+			}
+			o.MinPort, o.MaxPort = uint16(l), uint16(h)
+		}
+		svc, err := ice.StartWith(o)
 		if err != nil {
 			log.Fatalf("turn: %v", err)
 		}
@@ -148,7 +164,7 @@ func main() {
 	errCh := make(chan error, 1)
 	go func() {
 		if *plaintext {
-			fmt.Printf("  transport:      plain HTTP (development mode)\n")
+			fmt.Printf("  transport:      plain HTTP (development, or TLS terminated by a proxy)\n")
 			errCh <- handler.ListenAndServe()
 			return
 		}
