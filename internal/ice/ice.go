@@ -24,8 +24,36 @@ type Service struct {
 	URLs   []string
 }
 
+// Options configure the service for hosts where the public UDP interface
+// is not the default route (for example Fly.io, which delivers UDP only to
+// sockets bound to the special fly-global-services address, and only on the
+// ports the platform publishes).
+type Options struct {
+	Listen        string // host:port for STUN/TURN
+	RelayIP       string // public IP advertised for relayed media
+	Realm         string
+	AdvertiseHost string // host clients are told to use
+	RelayBind     string // local address relayed sockets bind to ("" = 0.0.0.0)
+	MinPort       uint16 // relayed media port range (0 = any ephemeral port)
+	MaxPort       uint16
+}
+
 // Start listens on udpAddr (host:port) and relays through relayIP.
 func Start(udpAddr, relayIP, realm, advertiseHost string) (*Service, error) {
+	return StartWith(Options{Listen: udpAddr, RelayIP: relayIP, Realm: realm, AdvertiseHost: advertiseHost})
+}
+
+// StartWith is Start with explicit options.
+func StartWith(o Options) (*Service, error) {
+	udpAddr, relayIP, realm, advertiseHost := o.Listen, o.RelayIP, o.Realm, o.AdvertiseHost
+	bind := o.RelayBind
+	if bind == "" {
+		bind = "0.0.0.0"
+	}
+	var gen turn.RelayAddressGenerator = &turn.RelayAddressGeneratorStatic{RelayAddress: net.ParseIP(relayIP), Address: bind}
+	if o.MinPort != 0 {
+		gen = &turn.RelayAddressGeneratorPortRange{RelayAddress: net.ParseIP(relayIP), Address: bind, MinPort: o.MinPort, MaxPort: o.MaxPort}
+	}
 	conn, err := net.ListenPacket("udp4", udpAddr)
 	if err != nil {
 		return nil, err
@@ -41,7 +69,7 @@ func Start(udpAddr, relayIP, realm, advertiseHost string) (*Service, error) {
 		AuthHandler: turn.LongTermTURNRESTAuthHandler(secret, nil),
 		PacketConnConfigs: []turn.PacketConnConfig{{
 			PacketConn:            conn,
-			RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{RelayAddress: net.ParseIP(relayIP), Address: "0.0.0.0"},
+			RelayAddressGenerator: gen,
 		}},
 	})
 	if err != nil {
