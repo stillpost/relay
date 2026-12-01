@@ -82,6 +82,7 @@ type File struct {
 	CBORVector           string `json:"cbor_vector"`
 	ProfileA             string `json:"profile_a"`
 	ProfileAEnvelopeAAD  string `json:"profile_a_envelope_aad"`
+	Extras
 }
 
 type keys struct {
@@ -276,7 +277,12 @@ func Generate() (*File, error) {
 		return nil, err
 	}
 
+	extras, err := generateExtras()
+	if err != nil {
+		return nil, err
+	}
 	return &File{
+		Extras:              extras,
 		ProfileA:            hex.EncodeToString(profile),
 		ProfileAEnvelopeAAD: hex.EncodeToString(profileBad),
 		Generator:           "go", A: a, B: b,
@@ -445,6 +451,10 @@ func Verify(raw []byte) error {
 	bk, _ := partyKeys(f.B)
 	if _, err := cms.Decrypt(env.CMS, nil, bk.enc); err == nil {
 		return errors.New("peer: long-term key decrypted a prekey-addressed message")
+	}
+
+	if err := verifyExtras(f.Extras); err != nil {
+		return err
 	}
 
 	// 5. Negative vectors must be rejected.
