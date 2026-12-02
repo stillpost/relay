@@ -19,9 +19,9 @@ import (
 
 	"github.com/coder/websocket"
 
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/protocol"
-	"stillpost/server/internal/store"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/protocol"
+	"github.com/stillpost/relay/internal/store"
 )
 
 const (

@@ -33,13 +33,13 @@ import (
 	"errors"
 	"fmt"
 
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/cms"
-	"stillpost/server/internal/cose"
-	"stillpost/server/internal/cryptox"
-	"stillpost/server/internal/envelope"
-	"stillpost/server/internal/identity"
-	"stillpost/server/internal/protocol"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/cms"
+	"github.com/stillpost/relay/internal/cose"
+	"github.com/stillpost/relay/internal/cryptox"
+	"github.com/stillpost/relay/internal/envelope"
+	"github.com/stillpost/relay/internal/identity"
+	"github.com/stillpost/relay/internal/protocol"
 )
 
 const PeerText = "Stillpost SPT/1 conformance: the relay must never read this."

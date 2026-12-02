@@ -8,7 +8,7 @@ import (
 	"log"
 	"os"
 
-	"stillpost/server/internal/conformance"
+	"github.com/stillpost/relay/internal/conformance"
 )
 
 func main() {

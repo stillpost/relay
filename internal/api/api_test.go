@@ -11,16 +11,16 @@ import (
 	"testing"
 	"time"
 
-	"stillpost/server/internal/api"
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/cms"
-	"stillpost/server/internal/cryptox"
-	"stillpost/server/internal/envelope"
-	"stillpost/server/internal/identity"
-	"stillpost/server/internal/protocol"
-	"stillpost/server/internal/serverkeys"
-	"stillpost/server/internal/store"
-	"stillpost/server/internal/testkit"
+	"github.com/stillpost/relay/internal/api"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/cms"
+	"github.com/stillpost/relay/internal/cryptox"
+	"github.com/stillpost/relay/internal/envelope"
+	"github.com/stillpost/relay/internal/identity"
+	"github.com/stillpost/relay/internal/protocol"
+	"github.com/stillpost/relay/internal/serverkeys"
+	"github.com/stillpost/relay/internal/store"
+	"github.com/stillpost/relay/internal/testkit"
 )
 
 var baseTime = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)

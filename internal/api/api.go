@@ -46,16 +46,16 @@ import (
 	"sync"
 	"time"
 
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/cms"
-	"stillpost/server/internal/cose"
-	"stillpost/server/internal/cryptox"
-	"stillpost/server/internal/envelope"
-	"stillpost/server/internal/identity"
-	"stillpost/server/internal/protocol"
-	"stillpost/server/internal/serverkeys"
-	"stillpost/server/internal/store"
-	"stillpost/server/internal/webpush"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/cms"
+	"github.com/stillpost/relay/internal/cose"
+	"github.com/stillpost/relay/internal/cryptox"
+	"github.com/stillpost/relay/internal/envelope"
+	"github.com/stillpost/relay/internal/identity"
+	"github.com/stillpost/relay/internal/protocol"
+	"github.com/stillpost/relay/internal/serverkeys"
+	"github.com/stillpost/relay/internal/store"
+	"github.com/stillpost/relay/internal/webpush"
 )
 
 // Config carries the server profile. Zero-value fields are replaced by the

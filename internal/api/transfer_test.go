@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"testing"
 
-	"stillpost/server/internal/api"
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/protocol"
-	"stillpost/server/internal/testkit"
+	"github.com/stillpost/relay/internal/api"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/protocol"
+	"github.com/stillpost/relay/internal/testkit"
 )
 
 func putChunk(tid []byte, index, count uint64, chunk []byte) *cbor.Map {

@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"stillpost/server/internal/api"
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/ice"
-	"stillpost/server/internal/protocol"
-	"stillpost/server/internal/testkit"
+	"github.com/stillpost/relay/internal/api"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/ice"
+	"github.com/stillpost/relay/internal/protocol"
+	"github.com/stillpost/relay/internal/testkit"
 )
 
 func TestICEServers(t *testing.T) {
