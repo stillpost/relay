@@ -49,6 +49,10 @@ type Device struct {
 	SigningKID     []byte // SHA-384 fingerprint of SigningSPKI
 	Status         DeviceStatus
 	AddedAt        time.Time
+	// ManifestCOSE is this device's own account-root-signed manifest
+	// (§10.4), published in LOOKUP entries so senders verify each device
+	// individually.
+	ManifestCOSE []byte
 }
 
 // Account is a registered account record.
@@ -105,6 +109,18 @@ type Transfer struct {
 // Complete reports whether every chunk has been stored.
 func (t *Transfer) Complete() bool { return t.Received == t.ChunkCount }
 
+// Pairing is one live device-provisioning beacon (§18.3): opaque,
+// client-sealed blobs keyed by SHA-256 of an out-of-band pairing secret.
+// The relay stores bytes it cannot open and forgets them at expiry.
+type Pairing struct {
+	Key       []byte
+	AccountID []byte // beacon owner (published it via PAIRING_OPEN)
+	Beacon    []byte
+	Request   []byte
+	Response  []byte
+	ExpiresAt time.Time
+}
+
 // Store is the server persistence surface.
 type Store interface {
 	// Accounts and devices.
@@ -120,6 +136,21 @@ type Store interface {
 	// sequence (ErrStale otherwise). keepAvatar retains the stored bytes.
 	SetProfile(accountID, profileCOSE []byte, seq uint64, avatar []byte, keepAvatar bool) error
 	SetDeviceStatus(accountID, deviceID []byte, st DeviceStatus) error
+
+	// Device pairing (§18.3): short-lived opaque blobs keyed by a hash of
+	// the out-of-band pairing secret. The store never sees the secret.
+	PairingPut(p *Pairing) error
+	Pairing(key []byte, now time.Time) (*Pairing, error)
+	// PairingSetRequest is capability-authorised: the new device is not yet
+	// registered, so possession of the 160-bit beacon key is the credential.
+	PairingSetRequest(key, blob []byte, now time.Time) error
+	PairingSetResponse(key, blob []byte, accountID []byte, now time.Time) error
+	PairingSweep(now time.Time) (int, error)
+
+	// Push subscriptions (§15.7): one live endpoint per device.
+	PushPut(accountID, deviceID []byte, endpoint string) error
+	PushDelete(accountID, deviceID []byte) error
+	PushForDevice(accountID, deviceID []byte) (string, bool, error)
 
 	// Prekeys.
 	AddPrekey(rec *PrekeyRec) error
@@ -165,10 +196,12 @@ type MemStore struct {
 	devices        map[deviceKey]*Device
 	devicesByKID   map[string]*Device
 	prekeys        map[deviceKey][]*PrekeyRec
-	queue         map[deviceKey][]*QueueItem
-	replay        map[string]time.Time
-	transfers     map[string]*Transfer
-	chunks        map[string][]byte // transfer hex + ":" + index
+	queue          map[deviceKey][]*QueueItem
+	replay         map[string]time.Time
+	transfers      map[string]*Transfer
+	chunks         map[string][]byte // transfer hex + ":" + index
+	pairings       map[string]*Pairing
+	push           map[deviceKey]string
 }
 
 // NewMemStore builds an empty in-memory store.
@@ -183,6 +216,8 @@ func NewMemStore() *MemStore {
 		replay:         map[string]time.Time{},
 		transfers:      map[string]*Transfer{},
 		chunks:         map[string][]byte{},
+		pairings:       map[string]*Pairing{},
+		push:           map[deviceKey]string{},
 	}
 }
 
@@ -332,6 +367,92 @@ func (s *MemStore) SetDeviceStatus(accountID, deviceID []byte, st DeviceStatus) 
 	}
 	d.Status = st
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Device pairing (§18.3)
+// ---------------------------------------------------------------------------
+
+func (s *MemStore) PairingPut(p *Pairing) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *p
+	s.pairings[h(p.Key)] = &cp
+	return nil
+}
+
+func (s *MemStore) Pairing(key []byte, now time.Time) (*Pairing, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, ok := s.pairings[h(key)]
+	if !ok || !now.Before(p.ExpiresAt) {
+		return nil, ErrNotFound
+	}
+	cp := *p
+	return &cp, nil
+}
+
+func (s *MemStore) PairingSetRequest(key, blob []byte, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.pairings[h(key)]
+	if !ok || !now.Before(p.ExpiresAt) {
+		return ErrNotFound
+	}
+	p.Request = append([]byte(nil), blob...)
+	return nil
+}
+
+func (s *MemStore) PairingSetResponse(key, blob []byte, accountID []byte, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.pairings[h(key)]
+	if !ok || !now.Before(p.ExpiresAt) || h(p.AccountID) != h(accountID) {
+		return ErrNotFound
+	}
+	p.Response = append([]byte(nil), blob...)
+	return nil
+}
+
+func (s *MemStore) PairingSweep(now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for k, p := range s.pairings {
+		if !now.Before(p.ExpiresAt) {
+			delete(s.pairings, k)
+			n++
+		}
+	}
+	return n, nil
+}
+
+// ---------------------------------------------------------------------------
+// Push subscriptions (§15.7)
+// ---------------------------------------------------------------------------
+
+func (s *MemStore) PushPut(accountID, deviceID []byte, endpoint string) error {
+	if endpoint == "" {
+		return errors.New("store: empty push endpoint")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.push[deviceKey{h(accountID), h(deviceID)}] = endpoint
+	return nil
+}
+
+func (s *MemStore) PushDelete(accountID, deviceID []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.push, deviceKey{h(accountID), h(deviceID)})
+	return nil
+}
+
+func (s *MemStore) PushForDevice(accountID, deviceID []byte) (string, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e, ok := s.push[deviceKey{h(accountID), h(deviceID)}]
+	return e, ok, nil
 }
 
 func (s *MemStore) AddPrekey(rec *PrekeyRec) error {

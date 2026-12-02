@@ -33,6 +33,7 @@ import (
 	"stillpost/server/internal/ice"
 	"stillpost/server/internal/serverkeys"
 	"stillpost/server/internal/store"
+	"stillpost/server/internal/webpush"
 )
 
 func main() {
@@ -46,6 +47,8 @@ func main() {
 		plaintext  = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
 		storeKind  = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
 		turnOn     = flag.Bool("turn", true, "run the STUN/TURN service for calls on the same port over UDP")
+		pushOn     = flag.Bool("push", true, "accept web-push wake-up subscriptions and ping devices with queued mail (§15.7)")
+		pushSubj   = flag.String("push-subject", "", "VAPID contact for push (mailto:..., default: postmaster@<-rp-id>)")
 		quota      = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
 		turnListen = flag.String("turn-listen", "", "UDP host:port for STUN/TURN (default: the listen address); on Fly.io use fly-global-services:3478")
 		turnBind   = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
@@ -75,7 +78,23 @@ func main() {
 	}
 
 	now := time.Now()
-	keys, err := serverkeys.Load(*dataDir, *baseURL, 30*24*time.Hour, now)
+	// Web push is content-free wake-ups (§15.7). The VAPID key lives beside
+	// the relay state so a restart keeps the same push identity.
+	var push *webpush.Sender
+	vapidPublic := ""
+	if *pushOn {
+		subject := *pushSubj
+		if subject == "" {
+			subject = "mailto:postmaster@" + *rpID
+		}
+		wp, err := webpush.Load(*dataDir, subject)
+		if err != nil {
+			log.Fatalf("web push: %v", err)
+		}
+		push = wp
+		vapidPublic = wp.PublicKeyB64()
+	}
+	keys, err := serverkeys.Load(*dataDir, *baseURL, 30*24*time.Hour, now, vapidPublic)
 	if err != nil {
 		log.Fatalf("server keys: %v", err)
 	}
@@ -96,6 +115,9 @@ func main() {
 	cfg := api.Config{
 		BaseURL: *baseURL,
 		RPID:    *rpID,
+	}
+	if push != nil {
+		cfg.Push = push
 	}
 	q, err := parseSize(*quota)
 	if err != nil {
