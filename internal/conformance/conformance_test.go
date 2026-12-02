@@ -20,7 +20,7 @@ func TestGoSelfConformance(t *testing.T) {
 // Committed fixtures from both implementations must verify in Go.
 func TestCommittedVectors(t *testing.T) {
 	for _, name := range []string{"go_vectors.json", "rust_vectors.json"} {
-		raw, err := os.ReadFile("../../../testvectors/" + name)
+		raw, err := os.ReadFile("../../testvectors/" + name)
 		if err != nil {
 			t.Fatalf("%s: %v (regenerate with scripts/conformance.sh)", name, err)
 		}
