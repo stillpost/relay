@@ -5,7 +5,7 @@ import (
 	"crypto/mlkem"
 	"testing"
 
-	"stillpost/server/internal/cryptox"
+	"github.com/stillpost/relay/internal/cryptox"
 )
 
 func newRecipient(t *testing.T) (spki, ski []byte, dk *mlkem.DecapsulationKey1024) {

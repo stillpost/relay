@@ -14,9 +14,9 @@ import (
 	"errors"
 	"fmt"
 
-	"stillpost/server/internal/attachment"
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/cms"
+	"github.com/stillpost/relay/internal/attachment"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/cms"
 )
 
 type AttachmentCase struct {

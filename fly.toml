@@ -1,0 +1,195 @@
+# Stillpost relay on Fly.io (https://still.isworking.dev).
+# TLS is terminated by Fly's proxy, so the relay runs plain HTTP behind it.
+# Calls: STUN on UDP 3478 and 20 relayed-media ports; Fly delivers UDP only to
+# sockets bound to fly-global-services, on ports it publishes.
+app = "stillpost-relay"
+primary_region = "sin"
+
+[build]
+  dockerfile = "deploy/Dockerfile.relay"
+
+[processes]
+  app = """\
+    -plaintext \
+    -base-url=https://still.isworking.dev \
+    -rp-id=isworking.dev \
+    -transfer-quota=20GiB \
+    -turn-listen=fly-global-services:3478 \
+    -turn-relay-bind=fly-global-services \
+    -turn-ports=50000-50019 \
+    -turn-ip=149.248.212.64"""
+
+[[mounts]]
+  source = "relay_data"
+  destination = "/data"
+  processes = ["app"]
+
+[http_service]
+  internal_port = 8443
+  force_https = true
+  processes = ["app"]
+  # A relay holds queued letters and WebSocket streams: it must stay up.
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 800
+    hard_limit = 1000
+  [[http_service.checks]]
+    method = "GET"
+    path = "/v1/descriptor"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
+
+[[services]]
+  protocol = "udp"
+  internal_port = 3478
+  processes = ["app"]
+  [[services.ports]]
+    port = 3478
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50000
+  processes = ["app"]
+  [[services.ports]]
+    port = 50000
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50001
+  processes = ["app"]
+  [[services.ports]]
+    port = 50001
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50002
+  processes = ["app"]
+  [[services.ports]]
+    port = 50002
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50003
+  processes = ["app"]
+  [[services.ports]]
+    port = 50003
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50004
+  processes = ["app"]
+  [[services.ports]]
+    port = 50004
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50005
+  processes = ["app"]
+  [[services.ports]]
+    port = 50005
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50006
+  processes = ["app"]
+  [[services.ports]]
+    port = 50006
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50007
+  processes = ["app"]
+  [[services.ports]]
+    port = 50007
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50008
+  processes = ["app"]
+  [[services.ports]]
+    port = 50008
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50009
+  processes = ["app"]
+  [[services.ports]]
+    port = 50009
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50010
+  processes = ["app"]
+  [[services.ports]]
+    port = 50010
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50011
+  processes = ["app"]
+  [[services.ports]]
+    port = 50011
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50012
+  processes = ["app"]
+  [[services.ports]]
+    port = 50012
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50013
+  processes = ["app"]
+  [[services.ports]]
+    port = 50013
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50014
+  processes = ["app"]
+  [[services.ports]]
+    port = 50014
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50015
+  processes = ["app"]
+  [[services.ports]]
+    port = 50015
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50016
+  processes = ["app"]
+  [[services.ports]]
+    port = 50016
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50017
+  processes = ["app"]
+  [[services.ports]]
+    port = 50017
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50018
+  processes = ["app"]
+  [[services.ports]]
+    port = 50018
+
+[[services]]
+  protocol = "udp"
+  internal_port = 50019
+  processes = ["app"]
+  [[services.ports]]
+    port = 50019
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

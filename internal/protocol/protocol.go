@@ -72,8 +72,8 @@ import (
 	"errors"
 	"fmt"
 
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/cryptox"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/cryptox"
 )
 
 // Control operations. 1..63 are base profile; 64 upward are extension

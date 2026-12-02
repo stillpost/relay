@@ -1,4 +1,4 @@
-module stillpost/server
+module github.com/stillpost/relay
 
 go 1.27
 

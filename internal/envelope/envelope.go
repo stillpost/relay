@@ -14,9 +14,9 @@ import (
 	"errors"
 	"fmt"
 
-	"stillpost/server/internal/cbor"
-	"stillpost/server/internal/cose"
-	"stillpost/server/internal/cryptox"
+	"github.com/stillpost/relay/internal/cbor"
+	"github.com/stillpost/relay/internal/cose"
+	"github.com/stillpost/relay/internal/cryptox"
 )
 
 // Envelope classes (§9.5). Assignments are fixed.

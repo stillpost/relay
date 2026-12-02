@@ -27,7 +27,7 @@ import (
 	"fmt"
 	"io"
 
-	"stillpost/server/internal/der"
+	"github.com/stillpost/relay/internal/der"
 )
 
 // SPT/1 wire constants (specification §4.7, §7, §24).

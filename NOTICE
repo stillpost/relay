@@ -1,0 +1,14 @@
+Stillpost
+Copyright 2026 The Stillpost authors
+
+This repository holds the Stillpost relay. It is licensed under the GNU
+Affero General Public License v3.0 only (see LICENSE): anyone who runs a
+modified relay as a network service must offer its users the modified
+source.
+
+The protocol core, its specification and the browser client are licensed
+separately under Apache License 2.0; see github.com/stillpost/protocol and
+github.com/stillpost/client-web.
+
+Third-party software keeps its own licences. Direct dependencies are MIT,
+BSD, ISC or Apache-2.0 (for example pion/turn, modernc.org/sqlite).

@@ -1,0 +1,14 @@
+# Stillpost relay. Pure Go (no cgo), so the final image is a static binary.
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+COPY server/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/stillpost-server ./cmd/stillpost-server
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/stillpost-server /stillpost-server
+COPY server/LICENSE /LICENSE
+VOLUME /data
+EXPOSE 8443/tcp 8443/udp
+ENTRYPOINT ["/stillpost-server", "-data", "/data", "-addr", ":8443"]
