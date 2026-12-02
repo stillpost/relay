@@ -1290,7 +1290,15 @@ func (s *Server) fetchItems(items []*store.QueueItem) []*protocol.FetchItem {
 				if dev, err := s.st.Device(acct.ID, env.SenderDeviceID); err == nil {
 					fi.SenderUser = acct.Username
 					fi.SenderRoot = acct.RootSPKI
-					fi.SenderMF = acct.ManifestCOSE
+					// The sender device's own root-signed manifest (§10.4): the
+					// account-level manifest advances every time a device is
+					// added, and verifying senders against it would reject
+					// every letter from every other device of the account.
+					if dev.ManifestCOSE != nil {
+						fi.SenderMF = dev.ManifestCOSE
+					} else {
+						fi.SenderMF = acct.ManifestCOSE
+					}
 					fi.SenderSigning = dev.SigningSPKI
 					fi.SenderProfile = acct.ProfileCOSE
 				}
