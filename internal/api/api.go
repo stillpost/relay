@@ -572,8 +572,21 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 		ManifestCOSE:   reg.ManifestCOSE,
 	}
 	if err := s.st.CreateAccount(acct, dev); err != nil {
-		reply(protocol.StatusAuthorizationFailed, nil)
-		return
+		// A wiped or restored relay meets devices that still hold the account
+		// keys. When the root matches the existing account this is a device
+		// coming back, not an impostor: the manifest was already verified
+		// against this very root above, so take the device and its prekeys
+		// back and keep the account's username.
+		existing, e := s.st.AccountByID(accountID)
+		if e != nil || string(existing.RootSPKI) != string(reg.RootSPKI) {
+			reply(protocol.StatusAuthorizationFailed, nil)
+			return
+		}
+		if err := s.st.PutDevice(dev); err != nil {
+			reply(protocol.StatusInternalError, nil)
+			return
+		}
+		username = existing.Username
 	}
 	respBody, err := protocol.EncodeRegisterResponse(username, accountID, s.keys.DescriptorCOSE)
 	if err != nil {
