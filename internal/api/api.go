@@ -52,6 +52,7 @@ import (
 	"github.com/stillpost/relay/internal/cryptox"
 	"github.com/stillpost/relay/internal/envelope"
 	"github.com/stillpost/relay/internal/identity"
+	"github.com/stillpost/relay/internal/landing"
 	"github.com/stillpost/relay/internal/protocol"
 	"github.com/stillpost/relay/internal/serverkeys"
 	"github.com/stillpost/relay/internal/store"
@@ -180,6 +181,7 @@ func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 		s.ownHost = u.Host
 	}
 	mux := http.NewServeMux()
+	landing.Install(mux)
 	mux.HandleFunc("GET /v1/descriptor", s.handleDescriptor)
 	mux.HandleFunc("POST /v1/control", s.handleControl)
 	mux.HandleFunc("GET /v1/stream", s.handleStream)
