@@ -1,4 +1,4 @@
-# Stillpost relay on Fly.io (https://still.isworking.dev).
+# Stillpost relay on Fly.io (https://stillpost.dev).
 # TLS is terminated by Fly's proxy, so the relay runs plain HTTP behind it.
 # Calls: STUN on UDP 3478 and 20 relayed-media ports; Fly delivers UDP only to
 # sockets bound to fly-global-services, on ports it publishes.
@@ -11,8 +11,8 @@ primary_region = "sin"
 [processes]
   app = """\
     -plaintext \
-    -base-url=https://still.isworking.dev \
-    -rp-id=isworking.dev \
+    -base-url=https://stillpost.dev \
+    -rp-id=stillpost.dev \
     -transfer-quota=20GiB \
     -turn-listen=fly-global-services:3478 \
     -turn-relay-bind=fly-global-services \

@@ -8,14 +8,14 @@ write to your users, and relays do not forward to each other.
 
 Stillpost currently runs at:
 
-- Web client: <https://chat.isworking.dev> (Vercel, serving `web/dist`)
-- Relay: <https://still.isworking.dev> (Fly.io, region `sin`)
+- Web client: <https://web.stillpost.dev> (Vercel, serving `web/dist`)
+- Relay: <https://stillpost.dev> (Fly.io, region `sin`)
 
-Addresses are `handle@still.isworking.dev`. `fly.toml` in the repository is the
+Addresses are `handle@stillpost.dev`. `fly.toml` in the repository is the
 exact configuration: TLS is terminated by Fly's proxy, so the relay runs
 `-plaintext`; TURN listens on `fly-global-services:3478` and relays through
 ports 50000–50019, each published as a Fly UDP service. Fly also serves the
-relay at `stillpost-relay.fly.dev`, and `chat.isworking.dev` is a Cloudflare
+relay at `stillpost-relay.fly.dev`, and `web.stillpost.dev` is a Cloudflare
 CNAME to `cname.vercel-dns.com` (DNS-only, so Vercel can issue its certificate).
 
 ## What you need
