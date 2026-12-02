@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS devices (
 	kid BLOB NOT NULL UNIQUE,
 	status INTEGER NOT NULL,
 	added INTEGER NOT NULL,
+	manifest BLOB,
 	PRIMARY KEY (account, device)
 );
 CREATE TABLE IF NOT EXISTS prekeys (
@@ -65,6 +66,21 @@ CREATE TABLE IF NOT EXISTS queue (
 );
 CREATE INDEX IF NOT EXISTS queue_expiry ON queue (expires);
 CREATE TABLE IF NOT EXISTS replay (k BLOB PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pairings (
+	key BLOB PRIMARY KEY,
+	account BLOB NOT NULL,
+	beacon BLOB NOT NULL,
+	request BLOB,
+	response BLOB,
+	expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS push_subs (
+	account BLOB NOT NULL,
+	device BLOB NOT NULL,
+	endpoint TEXT NOT NULL,
+	created INTEGER NOT NULL,
+	PRIMARY KEY (account, device)
+);
 CREATE TABLE IF NOT EXISTS transfers (
 	id BLOB PRIMARY KEY,
 	owner BLOB NOT NULL,
@@ -172,10 +188,10 @@ type execer interface {
 }
 
 func putDevice(x execer, d *Device) error {
-	_, err := x.Exec(`INSERT INTO devices (account, device, signing_spki, encryption_spki, kid, status, added) VALUES (?,?,?,?,?,?,?)
+	_, err := x.Exec(`INSERT INTO devices (account, device, signing_spki, encryption_spki, kid, status, added, manifest) VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT (account, device) DO UPDATE SET signing_spki = excluded.signing_spki, encryption_spki = excluded.encryption_spki,
-		kid = excluded.kid, status = excluded.status`,
-		d.AccountID, d.DeviceID, d.SigningSPKI, d.EncryptionSPKI, d.SigningKID, uint64(d.Status), ns(d.AddedAt))
+		kid = excluded.kid, status = excluded.status, manifest = excluded.manifest`,
+		d.AccountID, d.DeviceID, d.SigningSPKI, d.EncryptionSPKI, d.SigningKID, uint64(d.Status), ns(d.AddedAt), d.ManifestCOSE)
 	if isConstraint(err) {
 		return ErrExists
 	}
@@ -188,7 +204,7 @@ func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 	d := &Device{}
 	var st uint64
 	var added int64
-	if err := row.Scan(&d.AccountID, &d.DeviceID, &d.SigningSPKI, &d.EncryptionSPKI, &d.SigningKID, &st, &added); err != nil {
+	if err := row.Scan(&d.AccountID, &d.DeviceID, &d.SigningSPKI, &d.EncryptionSPKI, &d.SigningKID, &st, &added, &d.ManifestCOSE); err != nil {
 		return nil, notFound(err)
 	}
 	d.Status = DeviceStatus(st)
@@ -196,7 +212,7 @@ func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 	return d, nil
 }
 
-const deviceCols = `account, device, signing_spki, encryption_spki, kid, status, added`
+const deviceCols = `account, device, signing_spki, encryption_spki, kid, status, added, manifest`
 
 func (s *SQLiteStore) Device(accountID, deviceID []byte) (*Device, error) {
 	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE account = ? AND device = ?`, accountID, deviceID))
@@ -393,6 +409,91 @@ func (s *SQLiteStore) Seen(key []byte, window time.Duration, now time.Time) bool
 	}
 	n, _ := res.RowsAffected()
 	return n == 0
+}
+
+// ---------------------------------------------------------------------------
+// Device pairing (§18.3)
+// ---------------------------------------------------------------------------
+
+func (s *SQLiteStore) PairingPut(p *Pairing) error {
+	_, err := s.db.Exec(`INSERT INTO pairings (key, account, beacon, request, response, expires) VALUES (?,?,?,?,?,?)
+		ON CONFLICT (key) DO UPDATE SET account = excluded.account, beacon = excluded.beacon,
+		request = NULL, response = NULL, expires = excluded.expires`,
+		p.Key, p.AccountID, p.Beacon, p.Request, p.Response, ns(p.ExpiresAt))
+	return err
+}
+
+func (s *SQLiteStore) Pairing(key []byte, now time.Time) (*Pairing, error) {
+	p := &Pairing{}
+	var exp int64
+	err := s.db.QueryRow(`SELECT key, account, beacon, request, response, expires FROM pairings WHERE key = ? AND expires > ?`, key, ns(now)).
+		Scan(&p.Key, &p.AccountID, &p.Beacon, &p.Request, &p.Response, &exp)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	p.ExpiresAt = fromNS(exp)
+	return p, nil
+}
+
+func (s *SQLiteStore) PairingSetRequest(key, blob []byte, now time.Time) error {
+	res, err := s.db.Exec(`UPDATE pairings SET request = ? WHERE key = ? AND expires > ?`, blob, key, ns(now))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) PairingSetResponse(key, blob []byte, accountID []byte, now time.Time) error {
+	res, err := s.db.Exec(`UPDATE pairings SET response = ? WHERE key = ? AND account = ? AND expires > ?`, blob, key, accountID, ns(now))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) PairingSweep(now time.Time) (int, error) {
+	res, err := s.db.Exec(`DELETE FROM pairings WHERE expires <= ?`, ns(now))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// ---------------------------------------------------------------------------
+// Push subscriptions (§15.7)
+// ---------------------------------------------------------------------------
+
+func (s *SQLiteStore) PushPut(accountID, deviceID []byte, endpoint string) error {
+	if endpoint == "" {
+		return errors.New("store: empty push endpoint")
+	}
+	_, err := s.db.Exec(`INSERT INTO push_subs (account, device, endpoint, created) VALUES (?,?,?,?)
+		ON CONFLICT (account, device) DO UPDATE SET endpoint = excluded.endpoint`, accountID, deviceID, endpoint, ns(time.Now().UTC()))
+	return err
+}
+
+func (s *SQLiteStore) PushDelete(accountID, deviceID []byte) error {
+	_, err := s.db.Exec(`DELETE FROM push_subs WHERE account = ? AND device = ?`, accountID, deviceID)
+	return err
+}
+
+func (s *SQLiteStore) PushForDevice(accountID, deviceID []byte) (string, bool, error) {
+	var endpoint string
+	err := s.db.QueryRow(`SELECT endpoint FROM push_subs WHERE account = ? AND device = ?`, accountID, deviceID).Scan(&endpoint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return endpoint, true, nil
 }
 
 func (s *SQLiteStore) TransferCreate(t *Transfer) error {

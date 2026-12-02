@@ -18,8 +18,9 @@
 //
 //	Control request/response envelope: {0: op|status, 1: body}
 //	REGISTER body:  {0: username?, 1: root SPKI, 2: device id, 3: signing SPKI,
-//	                 4: encryption SPKI, 5: manifest COSE, 6: attestationObject,
-//	                 7: clientDataJSON, 8: prekey COSE array}
+//	                 4: encryption SPKI, 5: manifest COSE, 8: prekey COSE array}
+//	                 (labels 6, 7 are reserved; they carried the retired
+//	                 WebAuthn attestation and client data, §8)
 //	REGISTER response: {0: username, 1: account id, 2: descriptor COSE}
 //	LOOKUP body: {0: username or federated address user@host}
 //	LOOKUP response: {0: account id, 1: root SPKI, 2: manifest COSE,
@@ -36,10 +37,18 @@
 //	FETCH response: {0: queued COSE envelope array}
 //	ACK body:     {0: message id array}
 //	ACK response: {0: deleted count}
-//	AUTH_CHALLENGE body: {0: encryption SPKI? (required when unregistered)}
-//	AUTH_CHALLENGE response: {0: challenge, 1: rp id, 2: UV policy, 3: timeout}
-//	AUTH_ASSERT body: {0: username, 1: credential id, 2: clientDataJSON,
-//	                   3: authenticatorData, 4: signature}
+//	HANDLE_CHECK body: {0: encryption SPKI (required when unregistered),
+//	                    1: wanted handle}
+//	HANDLE_CHECK response: empty map (handle free)
+//	PUSH_REGISTER body (§15.7): {0: push subscription JSON} (absent = remove)
+//	PAIRING_OPEN body (§18.3): {0: beacon key, 1: sealed beacon blob}
+//	PAIRING_READ body: {0: encryption SPKI? (unregistered), 1: beacon key}
+//	PAIRING_READ response: {0: beacon?, 1: request?, 2: response?}
+//	PAIRING_WRITE body: {0: encryption SPKI, 1: beacon key, 2: sealed
+//	                     request blob}
+//	PAIRING_RESPOND body: {0: beacon key, 1: sealed response blob}
+//	DEVICE_ADD body (§10.4): {0: manifest COSE, 1: signing SPKI,
+//	                         2: encryption SPKI, 3: prekey COSE array?}
 //	PEER message payload (inside recipient-encrypted CMS):
 //	              {0: conversation id, 1: content type, 2: created,
 //	               3: text?, 4: attachment manifest?, 5: reply to?}
@@ -55,7 +64,8 @@
 //	Descriptor (COSE_Sign1, server-root-signed): {0: version, 1: server id,
 //	                 2: root SPKI, 3: service signing SPKI, 4: service
 //	                 encryption SPKI, 5: sequence, 6: issued, 7: expires,
-//	                 8: base URL, 9: extension id array}
+//	                 8: base URL, 9: extension id array, 10: profile
+//	                 policy?, 11: VAPID public key? (§15.7)}
 package protocol
 
 import (
@@ -69,19 +79,25 @@ import (
 // Control operations. 1..63 are base profile; 64 upward are extension
 // registry assignments (specification §30.1).
 const (
-	OpRegister      uint64 = 1
-	OpLookup        uint64 = 2
-	OpPrekeyUpload  uint64 = 3
-	OpSend          uint64 = 4
-	OpFetch         uint64 = 5
-	OpAck         uint64 = 6
-	OpHandleCheck uint64 = 7 // handle availability probe (formerly AUTH_CHALLENGE)
+	OpRegister     uint64 = 1
+	OpLookup       uint64 = 2
+	OpPrekeyUpload uint64 = 3
+	OpSend         uint64 = 4
+	OpFetch        uint64 = 5
+	OpAck          uint64 = 6
+	OpHandleCheck  uint64 = 7 // handle availability probe (formerly AUTH_CHALLENGE)
 	// 8 is retired: it was the passkey assertion operation, which no longer
 	// exists (§8). Codes are never reused, so 8 stays reserved.
-	OpSubscribe   uint64 = 11 // stream only (§15.5)
-	OpTransferPut   uint64 = 12 // attachment chunk upload (§14.5)
-	OpTransferGet   uint64 = 13 // attachment chunk download
-	OpICEServers    uint64 = 14 // STUN/TURN for calls (§16.7)
+	OpSubscribe      uint64 = 11 // stream only (§15.5)
+	OpTransferPut    uint64 = 12 // attachment chunk upload (§14.5)
+	OpTransferGet    uint64 = 13 // attachment chunk download
+	OpICEServers     uint64 = 14 // STUN/TURN for calls (§16.7)
+	OpPushRegister   uint64 = 15 // web-push subscription for this device (§15.7)
+	OpPairingOpen    uint64 = 16 // publish a pairing beacon (§18.3)
+	OpPairingRead    uint64 = 17 // read a beacon and any pending blobs (§18.3)
+	OpPairingWrite   uint64 = 18 // deposit a pairing request blob (§18.3)
+	OpDeviceAdd      uint64 = 19 // root-signed device add/revoke (§10.4)
+	OpPairingRespond uint64 = 20 // deposit a pairing response blob (§18.3)
 
 	// ExtensionBase is the first operation code available to registered
 	// control extensions.
@@ -123,20 +139,21 @@ const (
 	StatusDeviceRevoked         uint64 = 10
 	StatusAccountNotFound       uint64 = 11
 	// 12 is retired: it was PASSKEY_INVALID. Codes are never reused.
-	StatusAuthorizationFailed uint64 = 13
-	StatusAttachmentInvalid     uint64 = 14
-	StatusAttachmentExpired     uint64 = 15
-	StatusServerMismatch        uint64 = 16
-	StatusUnsupportedVersion    uint64 = 17
-	StatusUnsupportedOperation  uint64 = 18
-	StatusRateLimited           uint64 = 19
-	StatusInternalError         uint64 = 20
-	StatusUsernameUnavailable   uint64 = 21
-	StatusProfileRejected       uint64 = 22
-	StatusQueueFull             uint64 = 23
-	StatusTransferIncomplete    uint64 = 24
-	StatusTransferQuota         uint64 = 25
-	StatusTransferNotFound      uint64 = 26
+	StatusAuthorizationFailed  uint64 = 13
+	StatusAttachmentInvalid    uint64 = 14
+	StatusAttachmentExpired    uint64 = 15
+	StatusServerMismatch       uint64 = 16
+	StatusUnsupportedVersion   uint64 = 17
+	StatusUnsupportedOperation uint64 = 18
+	StatusRateLimited          uint64 = 19
+	StatusInternalError        uint64 = 20
+	StatusUsernameUnavailable  uint64 = 21
+	StatusProfileRejected      uint64 = 22
+	StatusQueueFull            uint64 = 23
+	StatusTransferIncomplete   uint64 = 24
+	StatusTransferQuota        uint64 = 25
+	StatusTransferNotFound     uint64 = 26
+	StatusPairingNotFound      uint64 = 27 // no live pairing beacon for this key (§18.3)
 )
 
 // StatusName maps a status to its specification name.
@@ -184,6 +201,8 @@ func StatusName(s uint64) string {
 		return "TRANSFER_QUOTA"
 	case StatusTransferNotFound:
 		return "TRANSFER_NOT_FOUND"
+	case StatusPairingNotFound:
+		return "PAIRING_NOT_FOUND"
 	case StatusQueueFull:
 		return "QUEUE_FULL"
 	case StatusProfileRejected:
@@ -398,6 +417,11 @@ type ContactEntry struct {
 	EncryptionSPKI []byte
 	PrekeyID       []byte
 	PrekeySPKI     []byte
+	// ManifestCOSE (device entry label 5) is this device's own
+	// account-root-signed manifest. Accounts with a single device carry
+	// the account manifest there; the account-level label 2 remains the
+	// first device's manifest for compatibility.
+	ManifestCOSE []byte
 }
 
 // EncodeLookupResponse builds a contact bundle. manifestCOSE is the
@@ -418,6 +442,9 @@ func EncodeLookupResponse(accountID, rootSPKI, manifestCOSE, serverID, descripto
 				cbor.KV{Key: uint64(3), Val: c.PrekeyID},
 				cbor.KV{Key: uint64(4), Val: c.PrekeySPKI},
 			)
+		}
+		if c.ManifestCOSE != nil {
+			pairs = append(pairs, cbor.KV{Key: uint64(5), Val: c.ManifestCOSE})
 		}
 		devs = append(devs, cbor.NewMap(pairs...))
 	}
@@ -494,6 +521,11 @@ func ParseLookupResponse(m *cbor.Map) (accountID, rootSPKI, manifestCOSE, server
 		}
 		if pv, pok := em.GetUint(4); pok {
 			if c.PrekeySPKI, err = cbor.AsBytes(pv); err != nil {
+				return
+			}
+		}
+		if pv, pok := em.GetUint(5); pok {
+			if c.ManifestCOSE, err = cbor.AsBytes(pv); err != nil {
 				return
 			}
 		}
@@ -907,6 +939,273 @@ func ParseHandleCheck(m *cbor.Map) (encryptionSPKI []byte, wantedHandle string, 
 func EncodeHandleCheckResponse() (*cbor.Map, error) { return cbor.NewMap(), nil }
 
 // ---------------------------------------------------------------------------
+// Push notifications (operation 15, §15.7)
+// ---------------------------------------------------------------------------
+
+// PairingMaxBlob bounds every pairing blob. The sealed documents carry
+// ML-DSA-87 and ML-KEM-1024 public keys plus a signature, so they are a
+// few kilobytes rather than a few dozen bytes; anything larger is a
+// framing error, not storage pressure.
+const PairingMaxBlob = 16384
+
+// EncodePushRegister builds a PUSH_REGISTER body: label 0 carries the
+// browser push subscription document (opaque JSON to the relay). An absent
+// label 0 removes the device's subscription.
+func EncodePushRegister(subscriptionJSON []byte) (*cbor.Map, error) {
+	if subscriptionJSON == nil {
+		return cbor.NewMap(), nil
+	}
+	return cbor.NewMap(cbor.KV{Key: uint64(0), Val: subscriptionJSON}), nil
+}
+
+// ParsePushRegister decodes a PUSH_REGISTER body; a nil result means
+// "remove this device's subscription".
+func ParsePushRegister(m *cbor.Map) ([]byte, error) {
+	if v, ok := m.GetUint(0); ok {
+		return cbor.AsBytes(v)
+	}
+	return nil, nil
+}
+
+// ---------------------------------------------------------------------------
+// Device pairing (operations 16-18, 20, §18.3)
+// ---------------------------------------------------------------------------
+
+// Every pairing blob is opaque to the relay: clients seal them under a
+// pairing secret transferred out of band (QR code or typed code). The
+// relay stores the sealed bytes keyed by SHA-256 of that secret for a
+// short window and learns neither the secret nor any blob content.
+
+// EncodePairingOpen builds a PAIRING_OPEN body: label 0 is the beacon key
+// (SHA-256 of the pairing secret), label 1 the sealed beacon blob the new
+// device will read.
+func EncodePairingOpen(beaconKey, beaconBlob []byte) (*cbor.Map, error) {
+	if len(beaconKey) != 32 || len(beaconBlob) == 0 || len(beaconBlob) > PairingMaxBlob {
+		return nil, errors.New("protocol: pairing beacon out of profile bounds")
+	}
+	return cbor.NewMap(
+		cbor.KV{Key: uint64(0), Val: beaconKey},
+		cbor.KV{Key: uint64(1), Val: beaconBlob},
+	), nil
+}
+
+// ParsePairingOpen decodes a PAIRING_OPEN body.
+func ParsePairingOpen(m *cbor.Map) (beaconKey, beaconBlob []byte, err error) {
+	if beaconKey, err = emGetBytes(m, 0); err != nil {
+		return nil, nil, err
+	}
+	if len(beaconKey) != 32 {
+		return nil, nil, errors.New("protocol: beacon key must be 32 octets")
+	}
+	if beaconBlob, err = emGetBytes(m, 1); err != nil {
+		return nil, nil, err
+	}
+	if len(beaconBlob) > PairingMaxBlob {
+		return nil, nil, errors.New("protocol: pairing blob too large")
+	}
+	return beaconKey, beaconBlob, nil
+}
+
+// EncodePairingRead builds a PAIRING_READ body. The encryption SPKI is
+// required from unregistered devices so the server can seal the reply to
+// the otherwise-unknown requester; registered devices omit it.
+func EncodePairingRead(encryptionSPKI []byte, beaconKey []byte) (*cbor.Map, error) {
+	if len(beaconKey) != 32 {
+		return nil, errors.New("protocol: beacon key must be 32 octets")
+	}
+	pairs := []cbor.KV{{Key: uint64(1), Val: beaconKey}}
+	if encryptionSPKI != nil {
+		pairs = append(pairs, cbor.KV{Key: uint64(0), Val: encryptionSPKI})
+	}
+	return cbor.NewMap(pairs...), nil
+}
+
+// ParsePairingRead decodes a PAIRING_READ body.
+func ParsePairingRead(m *cbor.Map) (encryptionSPKI, beaconKey []byte, err error) {
+	if v, ok := m.GetUint(0); ok {
+		if encryptionSPKI, err = cbor.AsBytes(v); err != nil {
+			return nil, nil, err
+		}
+	}
+	if beaconKey, err = emGetBytes(m, 1); err != nil {
+		return nil, nil, err
+	}
+	if len(beaconKey) != 32 {
+		return nil, nil, errors.New("protocol: beacon key must be 32 octets")
+	}
+	return encryptionSPKI, beaconKey, nil
+}
+
+// EncodePairingReadResponse builds the reply: whichever blobs are live.
+// Labels map 0: beacon, 1: request, 2: response; each is present only
+// when stored and unexpired.
+func EncodePairingReadResponse(beacon, request, response []byte) (*cbor.Map, error) {
+	pairs := []cbor.KV{}
+	add := func(l uint64, b []byte) {
+		if len(b) > 0 {
+			pairs = append(pairs, cbor.KV{Key: l, Val: b})
+		}
+	}
+	add(0, beacon)
+	add(1, request)
+	add(2, response)
+	return cbor.NewMap(pairs...), nil
+}
+
+// PairingReadResponse is a decoded PAIRING_READ reply; nil fields are
+// absent.
+type PairingReadResponse struct {
+	Beacon   []byte
+	Request  []byte
+	Response []byte
+}
+
+// ParsePairingReadResponse decodes a PAIRING_READ reply.
+func ParsePairingReadResponse(m *cbor.Map) (*PairingReadResponse, error) {
+	r := &PairingReadResponse{}
+	grab := func(l uint64) ([]byte, error) {
+		if v, ok := m.GetUint(l); ok {
+			return cbor.AsBytes(v)
+		}
+		return nil, nil
+	}
+	var err error
+	if r.Beacon, err = grab(0); err != nil {
+		return nil, err
+	}
+	if r.Request, err = grab(1); err != nil {
+		return nil, err
+	}
+	if r.Response, err = grab(2); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// EncodePairingWrite builds an unregistered PAIRING_WRITE body: label 0
+// the requester's encryption SPKI (for the reply), label 1 the beacon
+// key, label 2 the sealed request blob.
+func EncodePairingWrite(encryptionSPKI, beaconKey, requestBlob []byte) (*cbor.Map, error) {
+	if len(encryptionSPKI) == 0 || len(beaconKey) != 32 || len(requestBlob) == 0 || len(requestBlob) > PairingMaxBlob {
+		return nil, errors.New("protocol: pairing request out of profile bounds")
+	}
+	return cbor.NewMap(
+		cbor.KV{Key: uint64(0), Val: encryptionSPKI},
+		cbor.KV{Key: uint64(1), Val: beaconKey},
+		cbor.KV{Key: uint64(2), Val: requestBlob},
+	), nil
+}
+
+// ParsePairingWrite decodes a PAIRING_WRITE body.
+func ParsePairingWrite(m *cbor.Map) (encryptionSPKI, beaconKey, requestBlob []byte, err error) {
+	if encryptionSPKI, err = emGetBytes(m, 0); err != nil {
+		return nil, nil, nil, err
+	}
+	if beaconKey, err = emGetBytes(m, 1); err != nil {
+		return nil, nil, nil, err
+	}
+	if len(beaconKey) != 32 {
+		return nil, nil, nil, errors.New("protocol: beacon key must be 32 octets")
+	}
+	if requestBlob, err = emGetBytes(m, 2); err != nil {
+		return nil, nil, nil, err
+	}
+	if len(requestBlob) > PairingMaxBlob {
+		return nil, nil, nil, errors.New("protocol: pairing blob too large")
+	}
+	return encryptionSPKI, beaconKey, requestBlob, nil
+}
+
+// EncodePairingRespond builds a registered PAIRING_RESPOND body: label 0
+// the beacon key, label 1 the sealed response blob.
+func EncodePairingRespond(beaconKey, responseBlob []byte) (*cbor.Map, error) {
+	if len(beaconKey) != 32 || len(responseBlob) == 0 || len(responseBlob) > PairingMaxBlob {
+		return nil, errors.New("protocol: pairing response out of profile bounds")
+	}
+	return cbor.NewMap(
+		cbor.KV{Key: uint64(0), Val: beaconKey},
+		cbor.KV{Key: uint64(1), Val: responseBlob},
+	), nil
+}
+
+// ParsePairingRespond decodes a PAIRING_RESPOND body.
+func ParsePairingRespond(m *cbor.Map) (beaconKey, responseBlob []byte, err error) {
+	if beaconKey, err = emGetBytes(m, 0); err != nil {
+		return nil, nil, err
+	}
+	if len(beaconKey) != 32 {
+		return nil, nil, errors.New("protocol: beacon key must be 32 octets")
+	}
+	if responseBlob, err = emGetBytes(m, 1); err != nil {
+		return nil, nil, err
+	}
+	if len(responseBlob) > PairingMaxBlob {
+		return nil, nil, errors.New("protocol: pairing blob too large")
+	}
+	return beaconKey, responseBlob, nil
+}
+
+// ---------------------------------------------------------------------------
+// Device add (operation 19, §10.4)
+// ---------------------------------------------------------------------------
+
+// DeviceAddRequest carries a root-signed manifest binding one device, the
+// device's full SPKIs (the manifest binds only their fingerprints), and
+// optional initial prekey records signed by the new device key.
+type DeviceAddRequest struct {
+	ManifestCOSE   []byte
+	SigningSPKI    []byte
+	EncryptionSPKI []byte
+	Prekeys        [][]byte
+}
+
+// EncodeDeviceAdd serialises a DEVICE_ADD body.
+func EncodeDeviceAdd(r *DeviceAddRequest) (*cbor.Map, error) {
+	if len(r.ManifestCOSE) == 0 || len(r.SigningSPKI) == 0 || len(r.EncryptionSPKI) == 0 {
+		return nil, errors.New("protocol: device-add body missing required fields")
+	}
+	prekeys := make([]any, 0, len(r.Prekeys))
+	for _, p := range r.Prekeys {
+		prekeys = append(prekeys, p)
+	}
+	return cbor.NewMap(
+		cbor.KV{Key: uint64(0), Val: r.ManifestCOSE},
+		cbor.KV{Key: uint64(1), Val: r.SigningSPKI},
+		cbor.KV{Key: uint64(2), Val: r.EncryptionSPKI},
+		cbor.KV{Key: uint64(3), Val: prekeys},
+	), nil
+}
+
+// ParseDeviceAdd strictly decodes a DEVICE_ADD body.
+func ParseDeviceAdd(m *cbor.Map) (*DeviceAddRequest, error) {
+	r := &DeviceAddRequest{}
+	var err error
+	if r.ManifestCOSE, err = emGetBytes(m, 0); err != nil {
+		return nil, err
+	}
+	if r.SigningSPKI, err = emGetBytes(m, 1); err != nil {
+		return nil, err
+	}
+	if r.EncryptionSPKI, err = emGetBytes(m, 2); err != nil {
+		return nil, err
+	}
+	if v, ok := m.GetUint(3); ok {
+		arr, err := cbor.AsArray(v)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range arr {
+			b, err := cbor.AsBytes(e)
+			if err != nil {
+				return nil, errors.New("protocol: prekey array must contain byte strings")
+			}
+			r.Prekeys = append(r.Prekeys, b)
+		}
+	}
+	return r, nil
+}
+
+// ---------------------------------------------------------------------------
 // Peer message payload (inside the recipient-encrypted CMS)
 // ---------------------------------------------------------------------------
 
@@ -1104,6 +1403,10 @@ type Descriptor struct {
 	BaseURL               string
 	Extensions            []uint64
 	Profile               *ProfilePolicy // label 10; nil = DefaultProfilePolicy
+	// VAPID public key (label 11, base64url of the 65-byte uncompressed
+	// P-256 point) when this relay sends web-push wake-ups (§15.7); empty
+	// when it offers none. Older clients ignore the label.
+	VAPIDPublicKey string
 }
 
 // EncodeDescriptor serialises the descriptor payload (before COSE signing).
@@ -1126,6 +1429,9 @@ func EncodeDescriptor(d *Descriptor) ([]byte, error) {
 	}
 	if d.Profile != nil {
 		pairs = append(pairs, cbor.KV{Key: uint64(10), Val: encodeProfilePolicy(d.Profile)})
+	}
+	if d.VAPIDPublicKey != "" {
+		pairs = append(pairs, cbor.KV{Key: uint64(11), Val: d.VAPIDPublicKey})
 	}
 	return cbor.Encode(cbor.NewMap(pairs...))
 }
@@ -1188,6 +1494,11 @@ func ParseDescriptor(payload []byte) (*Descriptor, error) {
 	}
 	if pv, ok := m.GetUint(10); ok {
 		if d.Profile, err = parseProfilePolicy(pv); err != nil {
+			return nil, err
+		}
+	}
+	if vv, ok := m.GetUint(11); ok {
+		if d.VAPIDPublicKey, err = cbor.AsText(vv); err != nil {
 			return nil, err
 		}
 	}

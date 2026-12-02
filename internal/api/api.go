@@ -36,6 +36,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/mldsa"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -54,6 +55,7 @@ import (
 	"stillpost/server/internal/protocol"
 	"stillpost/server/internal/serverkeys"
 	"stillpost/server/internal/store"
+	"stillpost/server/internal/webpush"
 )
 
 // Config carries the server profile. Zero-value fields are replaced by the
@@ -67,14 +69,14 @@ type Config struct {
 	RPID  string
 	Clock store.Clock
 
-	Skew       time.Duration // permitted clock skew
-	ControlTTL time.Duration // max control/federation envelope lifetime
-	BundleTTL  time.Duration
-	QueueTTL   time.Duration
+	Skew         time.Duration // permitted clock skew
+	ControlTTL   time.Duration // max control/federation envelope lifetime
+	BundleTTL    time.Duration
+	QueueTTL     time.Duration
 	PrekeyMaxTTL time.Duration
-	FetchCap   int
-	PrekeyCap  int
-	MaxBody    int64
+	FetchCap     int
+	PrekeyCap    int
+	MaxBody      int64
 
 	QueueMaxItems int           // per recipient device (§15.6)
 	QueueMaxBytes int64         // per recipient device
@@ -89,6 +91,20 @@ type Config struct {
 
 	RateMax    int
 	RateWindow time.Duration
+
+	// Push sends content-free web-push wake-ups (§15.7). Nil disables
+	// PUSH_REGISTER and leaves queued mail silent.
+	Push PushSender
+	// PairingTTL is how long a provisioning beacon lives (§18.3).
+	PairingTTL time.Duration
+}
+
+// PushSender is the slice of internal/webpush the API needs. It is an
+// interface so tests can substitute a recorder.
+type PushSender interface {
+	PublicKeyB64() string
+	Pace(endpoint string, window time.Duration, now time.Time) bool
+	Ping(endpoint string, ttl time.Duration, urgency, collapse string) webpush.Outcome
 }
 
 func (c *Config) fill() {
@@ -122,6 +138,9 @@ func (c *Config) fill() {
 	if c.PrekeyMaxTTL == 0 {
 		c.PrekeyMaxTTL = 14 * 24 * time.Hour
 	}
+	if c.PairingTTL == 0 {
+		c.PairingTTL = 10 * time.Minute
+	}
 	if c.FetchCap == 0 {
 		c.FetchCap = 100
 	}
@@ -148,6 +167,9 @@ type Server struct {
 	limiter *ipLimiter
 	ownHost string // authority (host[:port]) of this relay's base URL
 	hub     *hub
+	// pairMu serialises DEVICE_ADD so the account manifest epoch advances
+	// exactly once per new device.
+	pairMu sync.Mutex
 }
 
 // New builds the server handler.
@@ -193,6 +215,7 @@ func (s *Server) StartSweeper(ctx context.Context, every time.Duration) {
 				return
 			case <-t.C:
 				_, _ = s.st.QueueSweep(s.cfg.Clock.Now())
+				_, _ = s.st.PairingSweep(s.cfg.Clock.Now())
 			}
 		}
 	}()
@@ -343,6 +366,14 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handleTransferGet(body)
 	case protocol.OpICEServers:
 		return s.handleICEServers()
+	case protocol.OpPushRegister:
+		return s.handlePushRegister(req, body)
+	case protocol.OpPairingOpen:
+		return s.handlePairingOpen(req, body, now)
+	case protocol.OpPairingRead:
+		return s.handlePairingRead(body, now)
+	case protocol.OpPairingRespond:
+		return s.handlePairingRespond(req, body, now)
 	case protocol.OpSubscribe:
 		if req.stream == nil {
 			return protocol.StatusUnsupportedOperation, nil // stream only
@@ -399,6 +430,15 @@ func (s *Server) handleUnregistered(w http.ResponseWriter, req *request, now tim
 		return
 	case protocol.OpRegister:
 		s.handleUnregisteredRegister(w, req, opBody, now)
+		return
+	case protocol.OpPairingRead:
+		s.handleUnregisteredPairingRead(w, req, opBody, now)
+		return
+	case protocol.OpPairingWrite:
+		s.handleUnregisteredPairingWrite(w, req, opBody, now)
+		return
+	case protocol.OpDeviceAdd:
+		s.handleUnregisteredDeviceAdd(w, req, opBody, now)
 		return
 	}
 	http.Error(w, "framing error", http.StatusBadRequest)
@@ -527,6 +567,7 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 		SigningKID:     cryptox.Fingerprint(reg.SigningSPKI),
 		Status:         store.DeviceActive,
 		AddedAt:        now,
+		ManifestCOSE:   reg.ManifestCOSE,
 	}
 	if err := s.st.CreateAccount(acct, dev); err != nil {
 		reply(protocol.StatusAuthorizationFailed, nil)
@@ -563,6 +604,320 @@ func (s *Server) handleHandleCheck(body *cbor.Map) (uint64, *cbor.Map) {
 		return protocol.StatusInternalError, nil
 	}
 	return protocol.StatusOK, resp
+}
+
+// ---------------------------------------------------------------------------
+// Push subscriptions (§15.7)
+// ---------------------------------------------------------------------------
+
+// handlePushRegister stores or removes one device's browser push
+// subscription. Wake-up pings carry no payload, so the relay keeps only the
+// endpoint URL.
+func (s *Server) handlePushRegister(req *request, body *cbor.Map) (uint64, *cbor.Map) {
+	if s.cfg.Push == nil {
+		return protocol.StatusUnsupportedOperation, nil
+	}
+	sub, err := protocol.ParsePushRegister(body)
+	if err != nil {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	if sub == nil {
+		if err := s.st.PushDelete(req.dev.AccountID, req.dev.DeviceID); err != nil {
+			return protocol.StatusInternalError, nil
+		}
+		return protocol.StatusOK, cbor.NewMap()
+	}
+	if len(sub) > 8192 || !validPushSubscription(sub) {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	if err := s.st.PushPut(req.dev.AccountID, req.dev.DeviceID, pushEndpoint(sub)); err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, cbor.NewMap()
+}
+
+// validPushSubscription accepts the JSON shape browsers produce, insisting
+// only on an https endpoint with a host: the relay POSTs there, so a
+// malformed or non-https URL must never reach the sender.
+func validPushSubscription(raw []byte) bool {
+	var sub struct {
+		Endpoint string `json:"endpoint"`
+	}
+	if err := json.Unmarshal(raw, &sub); err != nil {
+		return false
+	}
+	u, err := url.Parse(sub.Endpoint)
+	return err == nil && u.Scheme == "https" && u.Host != "" && len(sub.Endpoint) <= 2048
+}
+
+func pushEndpoint(raw []byte) string {
+	var sub struct {
+		Endpoint string `json:"endpoint"`
+	}
+	_ = json.Unmarshal(raw, &sub)
+	return sub.Endpoint
+}
+
+// notifyPush wakes one recipient device through its push service. It runs
+// off the request path: the sender's Send result must not wait on a third
+// party. Dead subscriptions are pruned on Gone.
+func (s *Server) notifyPush(accountID, deviceID []byte, urgency, collapse string, pace, ttl time.Duration) {
+	if s.cfg.Push == nil {
+		return
+	}
+	ep, ok, err := s.st.PushForDevice(accountID, deviceID)
+	if err != nil || !ok {
+		return
+	}
+	if !s.cfg.Push.Pace(ep, pace, s.cfg.Clock.Now()) {
+		return
+	}
+	if s.cfg.Push.Ping(ep, ttl, urgency, collapse) == webpush.Gone {
+		_ = s.st.PushDelete(accountID, deviceID)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Device pairing (§18.3)
+// ---------------------------------------------------------------------------
+
+// handlePairingOpen publishes a beacon the new device will find by its
+// out-of-band secret. The relay stores only the sealed blob.
+func (s *Server) handlePairingOpen(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
+	key, blob, err := protocol.ParsePairingOpen(body)
+	if err != nil {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	if s.cfg.PairingTTL <= 0 {
+		return protocol.StatusUnsupportedOperation, nil
+	}
+	p := &store.Pairing{
+		Key:       key,
+		AccountID: req.dev.AccountID,
+		Beacon:    blob,
+		ExpiresAt: now.Add(s.cfg.PairingTTL),
+	}
+	if err := s.st.PairingPut(p); err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, cbor.NewMap()
+}
+
+// handlePairingRead lets the existing, registered device poll for the new
+// device's request and confirm the answer was collected. The beacon key is
+// the capability: a registered caller that knows it may read the session.
+func (s *Server) handlePairingRead(body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
+	_, key, err := protocol.ParsePairingRead(body)
+	if err != nil {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	p, err := s.st.Pairing(key, now)
+	if errors.Is(err, store.ErrNotFound) {
+		return protocol.StatusPairingNotFound, nil
+	}
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	resp, err := protocol.EncodePairingReadResponse(p.Beacon, p.Request, p.Response)
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, resp
+}
+
+// handlePairingRespond lets the existing, registered device deposit the
+// sealed answer for the new device.
+func (s *Server) handlePairingRespond(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
+	key, blob, err := protocol.ParsePairingRespond(body)
+	if err != nil {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	err = s.st.PairingSetResponse(key, blob, req.dev.AccountID, now)
+	if errors.Is(err, store.ErrNotFound) {
+		return protocol.StatusPairingNotFound, nil
+	}
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, cbor.NewMap()
+}
+
+// handleUnregisteredPairingRead serves the new, unregistered device. The
+// reply is sealed to the encryption SPKI named in the body.
+func (s *Server) handleUnregisteredPairingRead(w http.ResponseWriter, req *request, body *cbor.Map, now time.Time) {
+	ekSPKI, key, err := protocol.ParsePairingRead(body)
+	if err != nil || len(ekSPKI) == 0 {
+		http.Error(w, "framing error", http.StatusBadRequest)
+		return
+	}
+	if _, err := cryptox.ParseMLKEMSPKI(ekSPKI); err != nil {
+		http.Error(w, "framing error", http.StatusBadRequest)
+		return
+	}
+	reply := func(status uint64, m *cbor.Map) { s.reply(w, req.env, ekSPKI, status, m, now) }
+	p, err := s.st.Pairing(key, now)
+	if errors.Is(err, store.ErrNotFound) {
+		reply(protocol.StatusPairingNotFound, nil)
+		return
+	}
+	if err != nil {
+		reply(protocol.StatusInternalError, nil)
+		return
+	}
+	resp, err := protocol.EncodePairingReadResponse(p.Beacon, p.Request, p.Response)
+	if err != nil {
+		reply(protocol.StatusInternalError, nil)
+		return
+	}
+	reply(protocol.StatusOK, resp)
+}
+
+// handleUnregisteredPairingWrite accepts the new device's sealed request,
+// provided the beacon exists and has not expired.
+func (s *Server) handleUnregisteredPairingWrite(w http.ResponseWriter, req *request, body *cbor.Map, now time.Time) {
+	ekSPKI, key, blob, err := protocol.ParsePairingWrite(body)
+	if err != nil || len(ekSPKI) == 0 {
+		http.Error(w, "framing error", http.StatusBadRequest)
+		return
+	}
+	if _, err := cryptox.ParseMLKEMSPKI(ekSPKI); err != nil {
+		http.Error(w, "framing error", http.StatusBadRequest)
+		return
+	}
+	reply := func(status uint64, m *cbor.Map) { s.reply(w, req.env, ekSPKI, status, m, now) }
+	if _, err := s.st.Pairing(key, now); errors.Is(err, store.ErrNotFound) {
+		reply(protocol.StatusPairingNotFound, nil)
+		return
+	} else if err != nil {
+		reply(protocol.StatusInternalError, nil)
+		return
+	}
+	err = s.st.PairingSetRequest(key, blob, now)
+	if errors.Is(err, store.ErrNotFound) {
+		reply(protocol.StatusPairingNotFound, nil)
+		return
+	}
+	if err != nil {
+		reply(protocol.StatusInternalError, nil)
+		return
+	}
+	reply(protocol.StatusOK, cbor.NewMap())
+}
+
+// handleUnregisteredDeviceAdd registers an additional device for an
+// existing account (§10.4). The new device proves the account root's
+// consent with a root-signed manifest at epoch+1 and proves possession of
+// its own fresh signing key with the outer envelope signature. No private
+// key crosses the wire.
+func (s *Server) handleUnregisteredDeviceAdd(w http.ResponseWriter, req *request, body *cbor.Map, now time.Time) {
+	r, err := protocol.ParseDeviceAdd(body)
+	if err != nil {
+		http.Error(w, "framing error", http.StatusBadRequest)
+		return
+	}
+	reply := func(status uint64, m *cbor.Map) { s.reply(w, req.env, r.EncryptionSPKI, status, m, now) }
+
+	signPub, err := cryptox.ParseMLDSASPKI(r.SigningSPKI)
+	if err != nil {
+		reply(protocol.StatusInvalidCertificate, nil)
+		return
+	}
+	if err := envelope.Verify(req.s1, signPub); err != nil {
+		reply(protocol.StatusInvalidSignature, nil)
+		return
+	}
+	ms, err := cose.Parse(r.ManifestCOSE)
+	if err != nil {
+		reply(protocol.StatusInvalidCertificate, nil)
+		return
+	}
+	mf, err := protocol.ParseManifest(ms.Payload)
+	if err != nil {
+		reply(protocol.StatusInvalidCertificate, nil)
+		return
+	}
+	acct, err := s.st.AccountByID(mf.AccountID)
+	if err != nil {
+		reply(protocol.StatusAccountNotFound, nil)
+		return
+	}
+	rootPub, err := cryptox.ParseMLDSASPKI(acct.RootSPKI)
+	if err != nil {
+		reply(protocol.StatusInvalidCertificate, nil)
+		return
+	}
+	kid, err := ms.Kid()
+	if err != nil || string(kid) != string(cryptox.Fingerprint(acct.RootSPKI)) {
+		reply(protocol.StatusInvalidCertificate, nil)
+		return
+	}
+	if err := ms.Verify(rootPub, []byte(cryptox.ExternalAAD), cryptox.ContentType); err != nil {
+		reply(protocol.StatusInvalidCertificate, nil)
+		return
+	}
+	nowSec := uint64(now.Unix())
+	skewSec := uint64(s.cfg.Skew.Seconds())
+	if string(mf.AccountID) != string(acct.ID) ||
+		string(mf.DeviceID) != string(req.env.SenderDeviceID) ||
+		string(req.env.SenderAccountID) != string(acct.ID) ||
+		string(mf.SigningFingerprint) != string(cryptox.Fingerprint(r.SigningSPKI)) ||
+		string(mf.EncryptionFingerprint) != string(cryptox.Fingerprint(r.EncryptionSPKI)) ||
+		mf.Status != protocol.DeviceStatusActive ||
+		mf.ValidFrom > nowSec+skewSec ||
+		mf.ValidUntil+skewSec < nowSec {
+		reply(protocol.StatusInvalidCertificate, nil)
+		return
+	}
+	if _, err := cryptox.ParseMLKEMSPKI(r.EncryptionSPKI); err != nil {
+		reply(protocol.StatusInvalidCertificate, nil)
+		return
+	}
+
+	s.pairMu.Lock()
+	defer s.pairMu.Unlock()
+	// Re-read under the lock: epoch must advance by exactly one from the
+	// account manifest currently stored.
+	if fresh, err := s.st.AccountByID(acct.ID); err == nil {
+		acct = fresh
+	}
+	if mf.Epoch != acct.ManifestEpoch+1 {
+		reply(protocol.StatusAuthorizationFailed, nil)
+		return
+	}
+	if _, err := s.st.Device(acct.ID, mf.DeviceID); !errors.Is(err, store.ErrNotFound) {
+		reply(protocol.StatusAuthorizationFailed, nil)
+		return
+	}
+
+	prekeyCount, _ := s.st.PrekeyCount(acct.ID, mf.DeviceID, now)
+	for _, rec := range r.Prekeys {
+		if prekeyCount >= s.cfg.PrekeyCap {
+			break
+		}
+		if err := s.addVerifiedPrekey(acct.ID, mf.DeviceID, signPub, cryptox.Fingerprint(r.SigningSPKI), rec, now); err != nil {
+			continue
+		}
+		prekeyCount++
+	}
+	dev := &store.Device{
+		AccountID:      acct.ID,
+		DeviceID:       mf.DeviceID,
+		SigningSPKI:    r.SigningSPKI,
+		EncryptionSPKI: r.EncryptionSPKI,
+		SigningKID:     cryptox.Fingerprint(r.SigningSPKI),
+		Status:         store.DeviceActive,
+		AddedAt:        now,
+		ManifestCOSE:   r.ManifestCOSE,
+	}
+	if err := s.st.PutDevice(dev); err != nil {
+		reply(protocol.StatusAuthorizationFailed, nil)
+		return
+	}
+	if err := s.st.UpdateManifest(acct.ID, r.ManifestCOSE, mf.Epoch); err != nil {
+		reply(protocol.StatusInternalError, nil)
+		return
+	}
+	reply(protocol.StatusOK, cbor.NewMap())
 }
 
 func (s *Server) handleLookup(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
@@ -606,6 +961,10 @@ func (s *Server) lookupBundle(acct *store.Account, now time.Time) (uint64, *cbor
 			DeviceID:       d.DeviceID,
 			SigningSPKI:    d.SigningSPKI,
 			EncryptionSPKI: d.EncryptionSPKI,
+			ManifestCOSE:   d.ManifestCOSE,
+		}
+		if entry.ManifestCOSE == nil {
+			entry.ManifestCOSE = acct.ManifestCOSE
 		}
 		if pk, err := s.st.ReservePrekey(acct.ID, d.DeviceID, now); err == nil {
 			entry.PrekeyID = pk.PrekeyID
@@ -887,6 +1246,14 @@ func (s *Server) queueLocal(pEnv *envelope.Envelope, blob []byte, now time.Time)
 		return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusInternalError}
 	}
 	s.hub.wake(acct.ID, rdev.DeviceID) // immediate delivery when online (§15.1)
+	// A content-free push nudges offline devices (§15.7). It must never run
+	// on the request path: the sender's queue acknowledgement cannot wait on
+	// a third-party push service.
+	if pEnv.Class == envelope.ClassCallSignal {
+		go s.notifyPush(acct.ID, rdev.DeviceID, "high", "stillpost-call", 10*time.Second, time.Minute)
+	} else {
+		go s.notifyPush(acct.ID, rdev.DeviceID, "normal", "stillpost-mail", time.Minute, 12*time.Hour)
+	}
 	return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusOK}
 }
 
