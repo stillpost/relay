@@ -67,11 +67,11 @@
   td code, th code { white-space: nowrap; }
   .figure { background: var(--sheet); border: 1px solid var(--rule); border-radius: 14px; padding: 1.4rem; margin: 1.2rem 0; overflow-x: auto; }
   .figure figcaption { font-size: 0.88rem; color: var(--graphite); margin-top: 0.8rem; }
-  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1rem; margin-top: 1.2rem; }
-  .card { background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; padding: 1.1rem 1.2rem; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(24rem, 1fr)); gap: 1rem; margin-top: 1.2rem; }
+  .card { background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; padding: 1.1rem 1.2rem; display: flex; flex-direction: column; }
   .card h3 { margin: 0 0 0.4rem; }
   .card p { font-size: 0.93rem; margin: 0; }
-  .card .lic { font-size: 0.8rem; color: var(--graphite); margin-top: 0.5rem; }
+  .card .lic { font-size: 0.8rem; color: var(--graphite); margin-top: auto; padding-top: 0.5rem; }
   a { color: var(--patina); }
   .warn { color: var(--wax); }
   .muted { color: var(--graphite); }
@@ -97,11 +97,11 @@
       </div>
     </div>
     <svg class="stamp" viewBox="0 0 200 200" aria-hidden="true">
-      <circle cx="100" cy="100" r="92" fill="none" stroke="#2e7a68" stroke-width="4" stroke-dasharray="2 7" stroke-linecap="round"/>
-      <circle cx="100" cy="100" r="64" fill="none" stroke="#2e7a68" stroke-width="2.5"/>
-      <text x="100" y="93" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-size="17" font-weight="700" fill="#2e7a68" letter-spacing="2.5">STILLPOST</text>
-      <text x="100" y="118" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-size="12" fill="#2e7a68">stillpost.dev</text>
-      <path d="M56 138 q11 -7 22 0 t22 0 t22 0 t22 0" fill="none" stroke="#2e7a68" stroke-width="2"/>
+      <circle cx="100" cy="100" r="92" fill="none" stroke="var(--patina)" stroke-width="4" stroke-dasharray="2 7" stroke-linecap="round"/>
+      <circle cx="100" cy="100" r="64" fill="none" stroke="var(--patina)" stroke-width="2.5"/>
+      <text x="100" y="93" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-size="17" font-weight="700" fill="var(--patina)" letter-spacing="2.5">STILLPOST</text>
+      <text x="100" y="118" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-size="12" fill="var(--patina)">stillpost.dev</text>
+      <path d="M56 138 q11 -7 22 0 t22 0 t22 0 t22 0" fill="none" stroke="var(--patina)" stroke-width="2"/>
     </svg>
   </div>
 </header>
@@ -126,34 +126,34 @@
   <figure class="figure">
   <svg viewBox="0 0 880 250" style="width:100%;max-width:860px" font-family="Schibsted Grotesk, sans-serif">
     <defs>
-      <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6a675c"/></marker>
+      <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--graphite)"/></marker>
     </defs>
     <!-- sender device -->
-    <rect x="20" y="60" width="170" height="120" rx="12" fill="none" stroke="#1b1f3b" stroke-width="2"/>
-    <text x="105" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="#1b1f3b">Sender device</text>
-    <text x="105" y="115" text-anchor="middle" font-size="12" fill="#6a675c">ML-DSA signature</text>
-    <text x="105" y="135" text-anchor="middle" font-size="12" fill="#6a675c">ML-KEM seal to</text>
-    <text x="105" y="151" text-anchor="middle" font-size="12" fill="#6a675c">one-time prekey</text>
+    <rect x="20" y="60" width="170" height="120" rx="12" fill="none" stroke="var(--ink)" stroke-width="2"/>
+    <text x="105" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">Sender device</text>
+    <text x="105" y="115" text-anchor="middle" font-size="12" fill="var(--graphite)">ML-DSA signature</text>
+    <text x="105" y="135" text-anchor="middle" font-size="12" fill="var(--graphite)">ML-KEM seal to</text>
+    <text x="105" y="151" text-anchor="middle" font-size="12" fill="var(--graphite)">one-time prekey</text>
     <!-- relay -->
-    <rect x="355" y="60" width="170" height="120" rx="12" fill="none" stroke="#2e7a68" stroke-width="2" stroke-dasharray="6 4"/>
-    <text x="440" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="#2e7a68">Relay</text>
-    <text x="440" y="115" text-anchor="middle" font-size="12" fill="#6a675c">queues the sealed</text>
-    <text x="440" y="131" text-anchor="middle" font-size="12" fill="#6a675c">envelope, per device,</text>
-    <text x="440" y="147" text-anchor="middle" font-size="12" fill="#6a675c">7-day TTL</text>
-    <text x="440" y="168" text-anchor="middle" font-size="11" fill="#a3243b" font-weight="700">cannot open it</text>
+    <rect x="355" y="60" width="170" height="120" rx="12" fill="none" stroke="var(--patina)" stroke-width="2" stroke-dasharray="6 4"/>
+    <text x="440" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="var(--patina)">Relay</text>
+    <text x="440" y="115" text-anchor="middle" font-size="12" fill="var(--graphite)">queues the sealed</text>
+    <text x="440" y="131" text-anchor="middle" font-size="12" fill="var(--graphite)">envelope, per device,</text>
+    <text x="440" y="147" text-anchor="middle" font-size="12" fill="var(--graphite)">7-day TTL</text>
+    <text x="440" y="168" text-anchor="middle" font-size="11" fill="var(--wax)" font-weight="700">cannot open it</text>
     <!-- recipient -->
-    <rect x="690" y="60" width="170" height="120" rx="12" fill="none" stroke="#1b1f3b" stroke-width="2"/>
-    <text x="775" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="#1b1f3b">Recipient device</text>
-    <text x="775" y="115" text-anchor="middle" font-size="12" fill="#6a675c">opens with its own</text>
-    <text x="775" y="131" text-anchor="middle" font-size="12" fill="#6a675c">prekey secret, verifies</text>
-    <text x="775" y="147" text-anchor="middle" font-size="12" fill="#6a675c">the whole sender chain</text>
+    <rect x="690" y="60" width="170" height="120" rx="12" fill="none" stroke="var(--ink)" stroke-width="2"/>
+    <text x="775" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">Recipient device</text>
+    <text x="775" y="115" text-anchor="middle" font-size="12" fill="var(--graphite)">opens with its own</text>
+    <text x="775" y="131" text-anchor="middle" font-size="12" fill="var(--graphite)">prekey secret, verifies</text>
+    <text x="775" y="147" text-anchor="middle" font-size="12" fill="var(--graphite)">the whole sender chain</text>
     <!-- arrows -->
-    <line x1="195" y1="120" x2="349" y2="120" stroke="#6a675c" stroke-width="1.8" marker-end="url(#arr)"/>
-    <line x1="530" y1="120" x2="684" y2="120" stroke="#6a675c" stroke-width="1.8" marker-end="url(#arr)"/>
-    <text x="272" y="108" text-anchor="middle" font-size="11" fill="#6a675c">SEND (op 4)</text>
-    <text x="607" y="108" text-anchor="middle" font-size="11" fill="#6a675c">FETCH (op 5) + ACK (op 6)</text>
+    <line x1="195" y1="120" x2="349" y2="120" stroke="var(--graphite)" stroke-width="1.8" marker-end="url(#arr)"/>
+    <line x1="530" y1="120" x2="684" y2="120" stroke="var(--graphite)" stroke-width="1.8" marker-end="url(#arr)"/>
+    <text x="272" y="108" text-anchor="middle" font-size="11" fill="var(--graphite)">SEND (op 4)</text>
+    <text x="607" y="108" text-anchor="middle" font-size="11" fill="var(--graphite)">FETCH (op 5) + ACK (op 6)</text>
     <!-- safety strip -->
-    <text x="440" y="222" text-anchor="middle" font-size="12.5" fill="#1b1f3b">The plaintext exists only inside the two devices. Everything between them is an opaque envelope.</text>
+    <text x="440" y="222" text-anchor="middle" font-size="12.5" fill="var(--ink)">The plaintext exists only inside the two devices. Everything between them is an opaque envelope.</text>
   </svg>
   <figcaption>One letter, sealed once per recipient device, carrying a single message ID everywhere — so every copy, direct or mirrored between your own devices, dedupes.</figcaption>
   </figure>
@@ -167,21 +167,21 @@
   <p>Everything on the wire is a CBOR envelope signed by the sender's device key and encrypted with CMS-style layers. The outer part is readable by the relay — it must be, to route and queue. The inner part is readable by nobody else.</p>
   <figure class="figure">
   <svg viewBox="0 0 880 210" style="width:100%;max-width:860px" font-family="Schibsted Grotesk, sans-serif">
-    <rect x="20" y="30" width="840" height="150" rx="12" fill="none" stroke="#1b1f3b" stroke-width="2"/>
-    <text x="40" y="58" font-size="14" font-weight="700" fill="#1b1f3b">Outer envelope — visible to the relay</text>
-    <g font-size="12.5" fill="#6a675c">
+    <rect x="20" y="30" width="840" height="150" rx="12" fill="none" stroke="var(--ink)" stroke-width="2"/>
+    <text x="40" y="58" font-size="14" font-weight="700" fill="var(--ink)">Outer envelope — visible to the relay</text>
+    <g font-size="12.5" fill="var(--graphite)">
       <text x="40" y="86">class (peer message · call signal)</text>
       <text x="40" y="108">message_id (128-bit, one per letter)</text>
       <text x="40" y="130">sender account + device</text>
       <text x="40" y="152">recipient account + device · created_at · expires_at</text>
     </g>
-    <rect x="470" y="66" width="370" height="96" rx="9" fill="none" stroke="#2e7a68" stroke-width="2"/>
-    <text x="490" y="92" font-size="13.5" font-weight="700" fill="#2e7a68">CMS layer — visible to the recipient only</text>
-    <g font-size="12.5" fill="#6a675c">
+    <rect x="470" y="66" width="370" height="96" rx="9" fill="none" stroke="var(--patina)" stroke-width="2"/>
+    <text x="490" y="92" font-size="13.5" font-weight="700" fill="var(--patina)">CMS layer — visible to the recipient only</text>
+    <g font-size="12.5" fill="var(--graphite)">
       <text x="490" y="116">ML-KEM-1024 to the recipient's one-time prekey</text>
       <text x="490" y="138">AES-256-GCM content encryption · AES-KW key wrap</text>
     </g>
-    <text x="440" y="205" text-anchor="middle" font-size="12.5" fill="#1b1f3b">Inside the CMS: a peer message — conversation ID, content type, created_at, text or attachment manifest, reply reference, extension body.</text>
+    <text x="440" y="205" text-anchor="middle" font-size="12.5" fill="var(--ink)">Inside the CMS: a peer message — conversation ID, content type, created_at, text or attachment manifest, reply reference, extension body.</text>
   </svg>
   <figcaption>The relay reads only the outer fields. Verification is end-to-end: the recipient checks the sender's root key, the device manifest that vouches for the sending device, and the envelope signature — before decrypting anything.</figcaption>
   </figure>
@@ -211,24 +211,24 @@
   <p>An account is created on one device: that device generates the <strong>account root key</strong> (ML-DSA-87) and it never leaves. Every other device is a leaf, vouched for by a root-signed <em>device manifest</em> — which is what lets the relay verify any single device without ever holding a secret.</p>
   <figure class="figure">
   <svg viewBox="0 0 880 190" style="width:100%;max-width:860px" font-family="Schibsted Grotesk, sans-serif">
-    <rect x="330" y="20" width="220" height="52" rx="10" fill="none" stroke="#1b1f3b" stroke-width="2"/>
-    <text x="440" y="42" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1b1f3b">Account root key (ML-DSA-87)</text>
-    <text x="440" y="60" text-anchor="middle" font-size="11.5" fill="#6a675c">created once · never leaves the first device</text>
-    <g stroke="#6a675c" stroke-width="1.6" fill="none">
+    <rect x="330" y="20" width="220" height="52" rx="10" fill="none" stroke="var(--ink)" stroke-width="2"/>
+    <text x="440" y="42" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--ink)">Account root key (ML-DSA-87)</text>
+    <text x="440" y="60" text-anchor="middle" font-size="11.5" fill="var(--graphite)">created once · never leaves the first device</text>
+    <g stroke="var(--graphite)" stroke-width="1.6" fill="none">
       <path d="M440 72 L180 118"/><path d="M440 72 L440 118"/><path d="M440 72 L700 118"/>
     </g>
     <g>
-      <rect x="80" y="118" width="200" height="46" rx="9" fill="none" stroke="#2e7a68" stroke-width="1.8"/>
-      <text x="180" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1b1f3b">Phone — device manifest</text>
-      <text x="180" y="155" text-anchor="middle" font-size="11" fill="#6a675c">signed by the root</text>
-      <rect x="340" y="118" width="200" height="46" rx="9" fill="none" stroke="#2e7a68" stroke-width="1.8"/>
-      <text x="440" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1b1f3b">Laptop — device manifest</text>
-      <text x="440" y="155" text-anchor="middle" font-size="11" fill="#6a675c">signed by the root</text>
-      <rect x="600" y="118" width="200" height="46" rx="9" fill="none" stroke="#2e7a68" stroke-width="1.8"/>
-      <text x="700" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1b1f3b">Tablet — device manifest</text>
-      <text x="700" y="155" text-anchor="middle" font-size="11" fill="#6a675c">signed by the root</text>
+      <rect x="80" y="118" width="200" height="46" rx="9" fill="none" stroke="var(--patina)" stroke-width="1.8"/>
+      <text x="180" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)">Phone — device manifest</text>
+      <text x="180" y="155" text-anchor="middle" font-size="11" fill="var(--graphite)">signed by the root</text>
+      <rect x="340" y="118" width="200" height="46" rx="9" fill="none" stroke="var(--patina)" stroke-width="1.8"/>
+      <text x="440" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)">Laptop — device manifest</text>
+      <text x="440" y="155" text-anchor="middle" font-size="11" fill="var(--graphite)">signed by the root</text>
+      <rect x="600" y="118" width="200" height="46" rx="9" fill="none" stroke="var(--patina)" stroke-width="1.8"/>
+      <text x="700" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)">Tablet — device manifest</text>
+      <text x="700" y="155" text-anchor="middle" font-size="11" fill="var(--graphite)">signed by the root</text>
     </g>
-    <text x="440" y="182" text-anchor="middle" font-size="12" fill="#1b1f3b">Pairing moves the account keys to a new device sealed to that device's own keys — ops 16–20 — never over the relay in the clear.</text>
+    <text x="440" y="182" text-anchor="middle" font-size="12" fill="var(--ink)">Pairing moves the account keys to a new device sealed to that device's own keys — ops 16–20 — never over the relay in the clear.</text>
   </svg>
   <figcaption>Devices pair with a short code or QR: the new device publishes a beacon, the approving device deposits the sealed account keys, and the root signs the new device's manifest. Revoking a device is one signed operation.</figcaption>
   </figure>
