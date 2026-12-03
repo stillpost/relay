@@ -123,6 +123,8 @@ const (
 
 	PeerContentTyping        uint64 = 6 // ephemeral typing notice, never stored
 	PeerContentRead          uint64 = 7 // read receipt: {0: highest read message id}
+	PeerContentEdit          uint64 = 8 // edit: {0: message id, 1: text}, author only
+	PeerContentRetract       uint64 = 9 // retract: {0: message id}, author only
 
 	PeerContentExtensionBase uint64 = 64
 )
