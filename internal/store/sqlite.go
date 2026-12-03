@@ -307,6 +307,59 @@ func (s *SQLiteStore) ReplacePrekeys(recs []*PrekeyRec) error {
 	return tx.Commit()
 }
 
+// DeleteAccount wipes every trace of the account in one transaction:
+// directory entry, devices, prekeys, queued letters, push endpoints,
+// profile and avatar, pairing beacons, and owned attachment transfers
+// with their chunks. The username becomes free for the next registrant.
+func (s *SQLiteStore) DeleteAccount(accountID []byte) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM accounts WHERE id = ?`, accountID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	for _, stmt := range []string{
+		`DELETE FROM devices WHERE account = ?`,
+		`DELETE FROM prekeys WHERE account = ?`,
+		`DELETE FROM queue WHERE account = ?`,
+		`DELETE FROM push_subs WHERE account = ?`,
+		`DELETE FROM pairings WHERE account = ?`,
+	} {
+		if _, err := tx.Exec(stmt, accountID); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query(`SELECT id FROM transfers WHERE owner = ?`, accountID)
+	if err != nil {
+		return err
+	}
+	var ids [][]byte
+	for rows.Next() {
+		var id []byte
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		if _, err := tx.Exec(`DELETE FROM chunks WHERE transfer = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM transfers WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) AddPrekey(rec *PrekeyRec) error {
 	if len(rec.PrekeyID) != 16 {
 		return errors.New("store: prekey id must be 16 octets")

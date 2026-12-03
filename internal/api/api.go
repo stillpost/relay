@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -380,6 +381,8 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handlePairingRead(body, now)
 	case protocol.OpPairingRespond:
 		return s.handlePairingRespond(req, body, now)
+	case protocol.OpAccountDelete:
+		return s.handleAccountDelete(req, now)
 	case protocol.OpSubscribe:
 		if req.stream == nil {
 			return protocol.StatusUnsupportedOperation, nil // stream only
@@ -1185,6 +1188,22 @@ func (s *Server) addVerifiedPrekey(accountID, deviceID []byte, signPub *mldsa.Pu
 		return err
 	}
 	return s.st.AddPrekey(p)
+}
+
+// handleAccountDelete erases the authenticated device's account from
+// this relay: directory entry, devices, prekeys, queued letters, push
+// endpoints, profile, pairing beacons, and owned attachment transfers.
+// Every device of the account holds the root key, so any of them may
+// end the account - the same authority that created it.
+func (s *Server) handleAccountDelete(req *request, now time.Time) (uint64, *cbor.Map) {
+	log.Printf("[api] account delete requested by device %x of account %x", req.dev.DeviceID, req.dev.AccountID)
+	if err := s.st.DeleteAccount(req.dev.AccountID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return protocol.StatusOK, nil
+		}
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, nil
 }
 
 func (s *Server) handleSend(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
