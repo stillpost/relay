@@ -119,7 +119,11 @@ func (s *Server) handleSubscribe(req *request) (uint64, *cbor.Map) {
 		if !bytes.Equal(c.dev.DeviceID, req.dev.DeviceID) {
 			return protocol.StatusAuthorizationFailed, nil
 		}
-		body, _ := protocol.EncodeFetchResponse(nil)
+		left := uint64(0)
+		if n, err := s.st.PrekeyCount(c.dev.AccountID, c.dev.DeviceID, s.cfg.Clock.Now()); err == nil {
+			left = uint64(n)
+		}
+		body, _ := protocol.EncodeFetchResponse(nil, &left)
 		return protocol.StatusOK, body
 	}
 	c.dev = req.dev
@@ -133,7 +137,11 @@ func (s *Server) handleSubscribe(req *request) (uint64, *cbor.Map) {
 	for _, it := range items {
 		c.pushed[hex.EncodeToString(it.MessageID)] = true
 	}
-	body, err := protocol.EncodeFetchResponse(fi)
+	left := uint64(0)
+	if n, err := s.st.PrekeyCount(req.dev.AccountID, req.dev.DeviceID, s.cfg.Clock.Now()); err == nil {
+		left = uint64(n)
+	}
+	body, err := protocol.EncodeFetchResponse(fi, &left)
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
@@ -173,7 +181,11 @@ func (s *Server) pushLoop(ctx context.Context, c *streamConn) {
 		if len(fresh) == 0 {
 			continue
 		}
-		body, err := protocol.EncodeFetchResponse(s.fetchItems(fresh))
+		left := uint64(0)
+		if n, err := s.st.PrekeyCount(c.dev.AccountID, c.dev.DeviceID, s.cfg.Clock.Now()); err == nil {
+			left = uint64(n)
+		}
+		body, err := protocol.EncodeFetchResponse(s.fetchItems(fresh), &left)
 		if err != nil {
 			continue
 		}

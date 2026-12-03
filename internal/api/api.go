@@ -1289,7 +1289,11 @@ func (s *Server) handleFetch(req *request, body *cbor.Map) (uint64, *cbor.Map) {
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
-	resp, err := protocol.EncodeFetchResponse(s.fetchItems(items))
+	left := uint64(0)
+	if n, err := s.st.PrekeyCount(req.dev.AccountID, req.dev.DeviceID, s.cfg.Clock.Now()); err == nil {
+		left = uint64(n)
+	}
+	resp, err := protocol.EncodeFetchResponse(s.fetchItems(items), &left)
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
