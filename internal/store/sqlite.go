@@ -284,6 +284,29 @@ func (s *SQLiteStore) SetDeviceStatus(accountID, deviceID []byte, st DeviceStatu
 	return nil
 }
 
+// ReplacePrekeys swaps the device's unreserved pool for recs in one
+// transaction. Reserved prekeys survive: a sender that already reserved
+// one is mid-flight and its letter must stay openable.
+func (s *SQLiteStore) ReplacePrekeys(recs []*PrekeyRec) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if len(recs) > 0 {
+		if _, err := tx.Exec(`DELETE FROM prekeys WHERE account = ? AND device = ? AND reserved = 0`, recs[0].AccountID, recs[0].DeviceID); err != nil {
+			return err
+		}
+	}
+	for _, rec := range recs {
+		if _, err := tx.Exec(`INSERT INTO prekeys (account, device, prekey_id, spki, created, expires) VALUES (?,?,?,?,?,?)`,
+			rec.AccountID, rec.DeviceID, rec.PrekeyID, rec.SPKI, ns(rec.CreatedAt), ns(rec.ExpiresAt)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) AddPrekey(rec *PrekeyRec) error {
 	if len(rec.PrekeyID) != 16 {
 		return errors.New("store: prekey id must be 16 octets")

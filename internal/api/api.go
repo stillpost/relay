@@ -1113,23 +1113,66 @@ func (s *Server) handlePrekeyUpload(req *request, body *cbor.Map, now time.Time)
 	if err != nil {
 		return protocol.StatusInvalidCertificate, nil
 	}
-	count, _ := s.st.PrekeyCount(req.dev.AccountID, req.dev.DeviceID, now)
-	added := 0
+	// An upload is authoritative: it replaces the device's unreserved pool.
+	// Appending would leave orphaned prekeys - entries whose private halves
+	// the device no longer holds - and every letter sealed to one arrives
+	// undecryptable. Reserved prekeys survive the swap.
+	recs := make([]*store.PrekeyRec, 0, len(records))
 	for _, rec := range records {
-		if count >= s.cfg.PrekeyCap {
-			break
-		}
-		if err := s.addVerifiedPrekey(req.dev.AccountID, req.dev.DeviceID, signPub, req.dev.SigningKID, rec, now); err != nil {
+		rs, err := cose.Parse(rec)
+		if err != nil {
 			return protocol.StatusInvalidEnvelope, nil
 		}
-		count++
-		added++
+		p, err := s.verifyPrekeyRec(rs, signPub, req.dev.SigningKID, req.dev.AccountID, req.dev.DeviceID, now)
+		if err != nil {
+			return protocol.StatusInvalidEnvelope, nil
+		}
+		recs = append(recs, p)
 	}
-	resp, err := protocol.EncodeAckResponse(uint64(added))
+	if err := s.st.ReplacePrekeys(recs); err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	resp, err := protocol.EncodeAckResponse(uint64(len(recs)))
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
 	return protocol.StatusOK, resp
+}
+
+// verifyPrekeyRec checks a signed prekey record against the device's
+// signing key and returns the store record, without storing it.
+func (s *Server) verifyPrekeyRec(rs *cose.Sign1, signPub *mldsa.PublicKey, expectedKID []byte, accountID, deviceID []byte, now time.Time) (*store.PrekeyRec, error) {
+	kid, err := rs.Kid()
+	if err != nil || string(kid) != string(expectedKID) {
+		return nil, errors.New("api: prekey record signer mismatch")
+	}
+	if err := rs.Verify(signPub, []byte(cryptox.ExternalAAD), cryptox.ContentType); err != nil {
+		return nil, err
+	}
+	rec, err := protocol.ParsePrekeyRecord(rs.Payload)
+	if err != nil {
+		return nil, err
+	}
+	if string(rec.AccountID) != string(accountID) || string(rec.DeviceID) != string(deviceID) {
+		return nil, errors.New("api: prekey record does not belong to this device")
+	}
+	if _, err := cryptox.ParseMLKEMSPKI(rec.SPKI); err != nil {
+		return nil, err
+	}
+	if rec.ExpiresAt <= rec.CreatedAt {
+		return nil, errors.New("api: prekey expiry must follow creation")
+	}
+	if rec.ExpiresAt > uint64(now.Add(s.cfg.PrekeyMaxTTL).Unix()) {
+		return nil, errors.New("api: prekey validity exceeds the maximum")
+	}
+	return &store.PrekeyRec{
+		AccountID: accountID,
+		DeviceID:  deviceID,
+		PrekeyID:  rec.PrekeyID,
+		SPKI:      rec.SPKI,
+		CreatedAt: now,
+		ExpiresAt: time.Unix(int64(rec.ExpiresAt), 0),
+	}, nil
 }
 
 func (s *Server) addVerifiedPrekey(accountID, deviceID []byte, signPub *mldsa.PublicKey, expectedKID, recCOSE []byte, now time.Time) error {
@@ -1137,37 +1180,11 @@ func (s *Server) addVerifiedPrekey(accountID, deviceID []byte, signPub *mldsa.Pu
 	if err != nil {
 		return err
 	}
-	kid, err := rs.Kid()
-	if err != nil || string(kid) != string(expectedKID) {
-		return errors.New("api: prekey record signer mismatch")
-	}
-	if err := rs.Verify(signPub, []byte(cryptox.ExternalAAD), cryptox.ContentType); err != nil {
-		return err
-	}
-	rec, err := protocol.ParsePrekeyRecord(rs.Payload)
+	p, err := s.verifyPrekeyRec(rs, signPub, expectedKID, accountID, deviceID, now)
 	if err != nil {
 		return err
 	}
-	if string(rec.AccountID) != string(accountID) || string(rec.DeviceID) != string(deviceID) {
-		return errors.New("api: prekey record does not belong to this device")
-	}
-	if _, err := cryptox.ParseMLKEMSPKI(rec.SPKI); err != nil {
-		return err
-	}
-	if rec.ExpiresAt <= rec.CreatedAt {
-		return errors.New("api: prekey expiry must follow creation")
-	}
-	if rec.ExpiresAt > uint64(now.Add(s.cfg.PrekeyMaxTTL).Unix()) {
-		return errors.New("api: prekey validity exceeds the maximum")
-	}
-	return s.st.AddPrekey(&store.PrekeyRec{
-		AccountID: accountID,
-		DeviceID:  deviceID,
-		PrekeyID:  rec.PrekeyID,
-		SPKI:      rec.SPKI,
-		CreatedAt: now,
-		ExpiresAt: time.Unix(int64(rec.ExpiresAt), 0),
-	})
+	return s.st.AddPrekey(p)
 }
 
 func (s *Server) handleSend(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
