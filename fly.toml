@@ -13,7 +13,7 @@ primary_region = "sin"
     -plaintext \
     -base-url=https://stillpost.dev \
     -rp-id=stillpost.dev \
-    -transfer-quota=20GiB \
+    -transfer-quota=768MiB \
     -turn-listen=fly-global-services:3478 \
     -turn-relay-bind=fly-global-services \
     -turn-ports=50000-50019 \
