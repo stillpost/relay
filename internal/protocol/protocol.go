@@ -125,6 +125,8 @@ const (
 	PeerContentRead          uint64 = 7 // read receipt: {0: highest read message id}
 	PeerContentEdit          uint64 = 8 // edit: {0: message id, 1: text}, author only
 	PeerContentRetract       uint64 = 9 // retract: {0: message id}, author only
+	PeerContentReaction      uint64 = 10 // reaction: {0: id, 1: emoji, 2: add/remove}
+	PeerContentPack          uint64 = 11 // pack share: {0: name, 1: items}
 
 	PeerContentExtensionBase uint64 = 64
 )
