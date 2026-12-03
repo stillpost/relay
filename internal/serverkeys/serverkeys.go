@@ -16,9 +16,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/stillpost/relay/internal/cose"
-	"github.com/stillpost/relay/internal/cryptox"
-	"github.com/stillpost/relay/internal/protocol"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/protocol"
 )
 
 // Keys is the live server key material.

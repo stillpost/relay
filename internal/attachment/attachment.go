@@ -9,8 +9,8 @@ import (
 	"encoding/binary"
 	"errors"
 
-	"github.com/stillpost/relay/internal/cbor"
-	"github.com/stillpost/relay/internal/cryptox"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cryptox"
 )
 
 const (

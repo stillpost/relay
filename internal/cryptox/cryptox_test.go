@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/stillpost/relay/internal/der"
+	"stillpost/server/internal/der"
 )
 
 // RFC 3394 §4.1: wrap 128 bits of key data with a 128-bit KEK.

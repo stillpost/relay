@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/stillpost/relay/internal/cbor"
-	"github.com/stillpost/relay/internal/cose"
-	"github.com/stillpost/relay/internal/cryptox"
-	"github.com/stillpost/relay/internal/protocol"
-	"github.com/stillpost/relay/internal/testkit"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/protocol"
+	"stillpost/server/internal/testkit"
 )
 
 var pngBytes = append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{7}, 200)...)
