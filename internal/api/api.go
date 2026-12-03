@@ -74,6 +74,7 @@ type Config struct {
 	ControlTTL   time.Duration // max control/federation envelope lifetime
 	BundleTTL    time.Duration
 	QueueTTL     time.Duration
+	TransferMaxTTL time.Duration
 	PrekeyMaxTTL time.Duration
 	FetchCap     int
 	PrekeyCap    int
@@ -135,6 +136,9 @@ func (c *Config) fill() {
 	}
 	if c.QueueTTL == 0 {
 		c.QueueTTL = 7 * 24 * time.Hour
+	}
+	if c.TransferMaxTTL == 0 {
+		c.TransferMaxTTL = 365 * 24 * time.Hour
 	}
 	if c.PrekeyMaxTTL == 0 {
 		c.PrekeyMaxTTL = 14 * 24 * time.Hour

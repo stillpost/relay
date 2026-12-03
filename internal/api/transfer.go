@@ -35,7 +35,24 @@ func (s *Server) handleTransferPut(req *request, body *cbor.Map, now time.Time) 
 	t, err := s.st.Transfer(tid)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		t = &store.Transfer{ID: tid, Owner: req.dev.AccountID, ChunkCount: uint32(count), CreatedAt: now, ExpiresAt: now.Add(s.cfg.QueueTTL)}
+		// Optional label 4: requested retention in seconds, for durable
+		// collections such as sticker packs. Absent means the queue TTL, as
+		// before; a request is capped at TransferMaxTTL and floored at one
+		// hour, so old clients and abusive ones both land somewhere sane.
+		ttl := s.cfg.QueueTTL
+		if v, ok := body.GetUint(4); ok {
+			if asked, err := cbor.AsUint(v); err == nil {
+				want := time.Duration(asked) * time.Second
+				if want < time.Hour {
+					want = time.Hour
+				}
+				if want > s.cfg.TransferMaxTTL {
+					want = s.cfg.TransferMaxTTL
+				}
+				ttl = want
+			}
+		}
+		t = &store.Transfer{ID: tid, Owner: req.dev.AccountID, ChunkCount: uint32(count), CreatedAt: now, ExpiresAt: now.Add(ttl)}
 		if err := s.st.TransferCreate(t); err != nil && !errors.Is(err, store.ErrExists) {
 			return protocol.StatusInternalError, nil
 		}
