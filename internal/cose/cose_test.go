@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/stillpost/relay/internal/cbor"
-	"github.com/stillpost/relay/internal/cryptox"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cryptox"
 )
 
 func TestSign1RoundTrip(t *testing.T) {

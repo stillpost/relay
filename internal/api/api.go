@@ -46,17 +46,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stillpost/relay/internal/cbor"
-	"github.com/stillpost/relay/internal/cms"
-	"github.com/stillpost/relay/internal/cose"
-	"github.com/stillpost/relay/internal/cryptox"
-	"github.com/stillpost/relay/internal/envelope"
-	"github.com/stillpost/relay/internal/identity"
-	"github.com/stillpost/relay/internal/landing"
-	"github.com/stillpost/relay/internal/protocol"
-	"github.com/stillpost/relay/internal/serverkeys"
-	"github.com/stillpost/relay/internal/store"
-	"github.com/stillpost/relay/internal/webpush"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cms"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/envelope"
+	"stillpost/server/internal/identity"
+	"stillpost/server/internal/protocol"
+	"stillpost/server/internal/serverkeys"
+	"stillpost/server/internal/store"
+	"stillpost/server/internal/webpush"
 )
 
 // Config carries the server profile. Zero-value fields are replaced by the
@@ -185,7 +184,6 @@ func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 		s.ownHost = u.Host
 	}
 	mux := http.NewServeMux()
-	landing.Install(mux)
 	mux.HandleFunc("GET /v1/descriptor", s.handleDescriptor)
 	mux.HandleFunc("POST /v1/control", s.handleControl)
 	mux.HandleFunc("GET /v1/stream", s.handleStream)

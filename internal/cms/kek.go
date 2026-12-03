@@ -11,8 +11,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/stillpost/relay/internal/cryptox"
-	"github.com/stillpost/relay/internal/der"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/der"
 )
 
 // EncryptKEK seals plaintext under a 32-octet key-encryption key that the

@@ -10,12 +10,12 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/stillpost/relay/internal/api"
-	"github.com/stillpost/relay/internal/cbor"
-	"github.com/stillpost/relay/internal/cryptox"
-	"github.com/stillpost/relay/internal/envelope"
-	"github.com/stillpost/relay/internal/protocol"
-	"github.com/stillpost/relay/internal/testkit"
+	"stillpost/server/internal/api"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/envelope"
+	"stillpost/server/internal/protocol"
+	"stillpost/server/internal/testkit"
 )
 
 // dialStream opens /v1/stream and subscribes as id; it returns the socket

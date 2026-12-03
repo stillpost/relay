@@ -29,8 +29,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/stillpost/relay/internal/cryptox"
-	"github.com/stillpost/relay/internal/der"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/der"
 )
 
 const (

@@ -12,8 +12,8 @@ import (
 	"crypto/mldsa"
 	"fmt"
 
-	"github.com/stillpost/relay/internal/cbor"
-	"github.com/stillpost/relay/internal/cryptox"
+	"stillpost/server/internal/cbor"
+	"stillpost/server/internal/cryptox"
 )
 
 // Protected-header parameter labels (RFC 9052 §3.1).

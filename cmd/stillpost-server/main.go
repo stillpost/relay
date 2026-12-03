@@ -29,11 +29,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stillpost/relay/internal/api"
-	"github.com/stillpost/relay/internal/ice"
-	"github.com/stillpost/relay/internal/serverkeys"
-	"github.com/stillpost/relay/internal/store"
-	"github.com/stillpost/relay/internal/webpush"
+	"stillpost/server/internal/api"
+	"stillpost/server/internal/ice"
+	"stillpost/server/internal/serverkeys"
+	"stillpost/server/internal/store"
+	"stillpost/server/internal/webpush"
 )
 
 func main() {

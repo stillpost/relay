@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/stillpost/relay/internal/cbor"
+	"stillpost/server/internal/cbor"
 )
 
 const (
