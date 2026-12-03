@@ -52,6 +52,7 @@ import (
 	"stillpost/server/internal/cryptox"
 	"stillpost/server/internal/envelope"
 	"stillpost/server/internal/identity"
+	"stillpost/server/internal/landing"
 	"stillpost/server/internal/protocol"
 	"stillpost/server/internal/serverkeys"
 	"stillpost/server/internal/store"
@@ -69,15 +70,15 @@ type Config struct {
 	RPID  string
 	Clock store.Clock
 
-	Skew         time.Duration // permitted clock skew
-	ControlTTL   time.Duration // max control/federation envelope lifetime
-	BundleTTL    time.Duration
-	QueueTTL     time.Duration
+	Skew           time.Duration // permitted clock skew
+	ControlTTL     time.Duration // max control/federation envelope lifetime
+	BundleTTL      time.Duration
+	QueueTTL       time.Duration
 	TransferMaxTTL time.Duration
-	PrekeyMaxTTL time.Duration
-	FetchCap     int
-	PrekeyCap    int
-	MaxBody      int64
+	PrekeyMaxTTL   time.Duration
+	FetchCap       int
+	PrekeyCap      int
+	MaxBody        int64
 
 	QueueMaxItems int           // per recipient device (§15.6)
 	QueueMaxBytes int64         // per recipient device
@@ -184,6 +185,7 @@ func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 		s.ownHost = u.Host
 	}
 	mux := http.NewServeMux()
+	landing.Install(mux)
 	mux.HandleFunc("GET /v1/descriptor", s.handleDescriptor)
 	mux.HandleFunc("POST /v1/control", s.handleControl)
 	mux.HandleFunc("GET /v1/stream", s.handleStream)
