@@ -121,6 +121,9 @@ const (
 	PeerContentAttachment uint64 = 3
 	PeerContentCallKey    uint64 = 4
 
+	PeerContentTyping        uint64 = 6 // ephemeral typing notice, never stored
+	PeerContentRead          uint64 = 7 // read receipt: {0: highest read message id}
+
 	PeerContentExtensionBase uint64 = 64
 )
 
