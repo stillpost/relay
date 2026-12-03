@@ -36,6 +36,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/mldsa"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -94,6 +95,10 @@ type Config struct {
 
 	RateMax    int
 	RateWindow time.Duration
+	// Per-device caps the IP limiter cannot express: it counts requests,
+	// but one SEND request may fan out hundreds of envelopes.
+	SendMax int // peer envelopes per device per window
+	CtlMax  int // expensive control ops per device per window
 
 	// Push sends content-free web-push wake-ups (§15.7). Nil disables
 	// PUSH_REGISTER and leaves queued mail silent.
@@ -159,6 +164,12 @@ func (c *Config) fill() {
 	if c.RateMax == 0 {
 		c.RateMax = 240
 	}
+	if c.SendMax == 0 {
+		c.SendMax = 1200
+	}
+	if c.CtlMax == 0 {
+		c.CtlMax = 180
+	}
 	if c.RateWindow == 0 {
 		c.RateWindow = time.Minute
 	}
@@ -171,6 +182,8 @@ type Server struct {
 	keys    *serverkeys.Keys
 	mux     *http.ServeMux
 	limiter *ipLimiter
+	devLmt  *ipLimiter
+	sendLmt *ipLimiter
 	ownHost string // authority (host[:port]) of this relay's base URL
 	hub     *hub
 	// pairMu serialises DEVICE_ADD so the account manifest epoch advances
@@ -181,7 +194,7 @@ type Server struct {
 // New builds the server handler.
 func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 	cfg.fill()
-	s := &Server{cfg: cfg, st: st, keys: keys, limiter: newIPLimiter(cfg.RateMax, cfg.RateWindow), hub: newHub()}
+	s := &Server{cfg: cfg, st: st, keys: keys, limiter: newIPLimiter(cfg.RateMax, cfg.RateWindow), devLmt: newIPLimiter(cfg.CtlMax, cfg.RateWindow), sendLmt: newIPLimiter(cfg.SendMax, cfg.RateWindow), hub: newHub()}
 	if u, err := url.Parse(cfg.BaseURL); err == nil && u.Host != "" {
 		s.ownHost = u.Host
 	}
@@ -348,6 +361,16 @@ func (s *Server) handleRegistered(w http.ResponseWriter, req *request, now time.
 }
 
 func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
+	// Expensive control ops are capped per device: the IP limiter counts
+	// requests, but prekey uploads, profile publishes and pairing beacons
+	// each write state, and one IP may legitimately carry many devices.
+	switch op {
+	case protocol.OpSend, protocol.OpPrekeyUpload, protocol.OpProfilePublish, protocol.OpProfileAvatar, protocol.OpPairingOpen, protocol.OpAccountDelete:
+		key := hex.EncodeToString(req.dev.DeviceID)
+		if !s.devLmt.allow(key, now) {
+			return protocol.StatusRateLimited, nil
+		}
+	}
 	switch op {
 	case protocol.OpRegister:
 		return protocol.StatusAuthorizationFailed, nil
@@ -1211,6 +1234,12 @@ func (s *Server) handleSend(req *request, body *cbor.Map, now time.Time) (uint64
 	if err != nil {
 		return protocol.StatusInvalidEnvelope, nil
 	}
+	// The IP limiter counts requests; this counts letters. A fan-out of a
+	// 256-member group is legitimate, a blast of ten thousand envelopes
+	// from one device is not.
+	if !s.sendLmt.allowN(hex.EncodeToString(req.dev.DeviceID), len(blobs), now) {
+		return protocol.StatusRateLimited, nil
+	}
 	signPub, err := cryptox.ParseMLDSASPKI(req.dev.SigningSPKI)
 	if err != nil {
 		return protocol.StatusInvalidCertificate, nil
@@ -1512,6 +1541,15 @@ func newIPLimiter(max int, window time.Duration) *ipLimiter {
 }
 
 func (l *ipLimiter) allow(ip string, now time.Time) bool {
+	return l.allowN(ip, 1, now)
+}
+
+// allowN consumes n hits in one window slot-set; a send of 200 envelopes
+// is one request but two hundred letters.
+func (l *ipLimiter) allowN(ip string, n int, now time.Time) bool {
+	if n < 1 {
+		n = 1
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cutoff := now.Add(-l.window)
@@ -1521,11 +1559,14 @@ func (l *ipLimiter) allow(ip string, now time.Time) bool {
 			kept = append(kept, t)
 		}
 	}
-	if len(kept) >= l.max {
+	if len(kept)+n > l.max {
 		l.hits[ip] = kept
 		return false
 	}
-	l.hits[ip] = append(kept, now)
+	for i := 0; i < n; i++ {
+		kept = append(kept, now)
+	}
+	l.hits[ip] = kept
 	if len(l.hits) > 4096 { // crude bound to prevent unbounded growth
 		for k, v := range l.hits {
 			if len(v) == 0 {
