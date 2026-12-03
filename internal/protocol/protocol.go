@@ -121,12 +121,12 @@ const (
 	PeerContentAttachment uint64 = 3
 	PeerContentCallKey    uint64 = 4
 
-	PeerContentTyping        uint64 = 6 // ephemeral typing notice, never stored
-	PeerContentRead          uint64 = 7 // read receipt: {0: highest read message id}
-	PeerContentEdit          uint64 = 8 // edit: {0: message id, 1: text}, author only
-	PeerContentRetract       uint64 = 9 // retract: {0: message id}, author only
-	PeerContentReaction      uint64 = 10 // reaction: {0: id, 1: emoji, 2: add/remove}
-	PeerContentPack          uint64 = 11 // pack share: {0: name, 1: items}
+	PeerContentTyping   uint64 = 6  // ephemeral typing notice, never stored
+	PeerContentRead     uint64 = 7  // read receipt: {0: highest read message id}
+	PeerContentEdit     uint64 = 8  // edit: {0: message id, 1: text}, author only
+	PeerContentRetract  uint64 = 9  // retract: {0: message id}, author only
+	PeerContentReaction uint64 = 10 // reaction: {0: id, 1: emoji, 2: add/remove}
+	PeerContentPack     uint64 = 11 // pack share: {0: name, 1: items}
 
 	PeerContentExtensionBase uint64 = 64
 )
@@ -781,7 +781,10 @@ type FetchItem struct {
 }
 
 // EncodeFetchResponse builds a fetch response carrying queued deliveries.
-func EncodeFetchResponse(items []*FetchItem) (*cbor.Map, error) {
+// prekeysLeft, when not nil, rides label 1: the authenticated device's
+// remaining unreserved prekey count, so clients can reconcile their local
+// pool against relay-side consumption. Older clients ignore the label.
+func EncodeFetchResponse(items []*FetchItem, prekeysLeft *uint64) (*cbor.Map, error) {
 	arr := make([]any, 0, len(items))
 	for _, it := range items {
 		pairs := []cbor.KV{
@@ -796,7 +799,11 @@ func EncodeFetchResponse(items []*FetchItem) (*cbor.Map, error) {
 		}
 		arr = append(arr, cbor.NewMap(pairs...))
 	}
-	return cbor.NewMap(cbor.KV{Key: uint64(0), Val: arr}), nil
+	pairs := []cbor.KV{{Key: uint64(0), Val: arr}}
+	if prekeysLeft != nil {
+		pairs = append(pairs, cbor.KV{Key: uint64(1), Val: *prekeysLeft})
+	}
+	return cbor.NewMap(pairs...), nil
 }
 
 // ParseFetchItems decodes a fetch response body.
