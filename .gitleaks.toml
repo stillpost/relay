@@ -1,0 +1,4 @@
+# Conformance fixtures contain protocol test vectors: long hex strings that
+# trip the generic-api-key detector. They are test data, not credentials.
+[allowlist]
+  paths = ['''testvectors/.*\.json''']
