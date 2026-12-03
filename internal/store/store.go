@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -125,6 +126,11 @@ type Pairing struct {
 type Store interface {
 	// Accounts and devices.
 	CreateAccount(a *Account, first *Device) error
+	// DeleteAccount removes every trace of the account: the directory
+	// entry, devices, prekeys, queued letters, push endpoints, profile
+	// and avatar, pairing beacons, and owned attachment transfers. The
+	// username becomes free for the next registrant.
+	DeleteAccount(accountID []byte) error
 	AccountByID(id []byte) (*Account, error)
 	AccountByUsername(username string) (*Account, error)
 	PutDevice(d *Device) error
@@ -444,6 +450,63 @@ func (s *MemStore) PushPut(accountID, deviceID []byte, endpoint string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.push[deviceKey{h(accountID), h(deviceID)}] = endpoint
+	return nil
+}
+
+// DeleteAccount wipes every trace of the account from the memory store.
+func (s *MemStore) DeleteAccount(accountID []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ak := h(accountID)
+	if _, ok := s.accountsByID[ak]; !ok {
+		return ErrNotFound
+	}
+	for u, idHex := range s.accountsByUser {
+		if idHex == ak {
+			delete(s.accountsByUser, u)
+		}
+	}
+	delete(s.accountsByID, ak)
+	for dk, d := range s.devices {
+		if h(d.AccountID) == ak {
+			delete(s.devices, dk)
+		}
+	}
+	for k, d := range s.devicesByKID {
+		if h(d.AccountID) == ak {
+			delete(s.devicesByKID, k)
+		}
+	}
+	for k := range s.prekeys {
+		if k.acct == ak {
+			delete(s.prekeys, k)
+		}
+	}
+	for k := range s.queue {
+		if k.acct == ak {
+			delete(s.queue, k)
+		}
+	}
+	for k := range s.push {
+		if k.acct == ak {
+			delete(s.push, k)
+		}
+	}
+	for id, t := range s.transfers {
+		if h(t.Owner) == ak {
+			delete(s.transfers, id)
+			for ck := range s.chunks {
+				if strings.HasPrefix(ck, id+":") {
+					delete(s.chunks, ck)
+				}
+			}
+		}
+	}
+	for k, p := range s.pairings {
+		if p.AccountID != nil && h(p.AccountID) == ak {
+			delete(s.pairings, k)
+		}
+	}
 	return nil
 }
 

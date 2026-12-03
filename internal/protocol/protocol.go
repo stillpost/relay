@@ -98,6 +98,7 @@ const (
 	OpPairingWrite   uint64 = 18 // deposit a pairing request blob (§18.3)
 	OpDeviceAdd      uint64 = 19 // root-signed device add/revoke (§10.4)
 	OpPairingRespond uint64 = 20 // deposit a pairing response blob (§18.3)
+	OpAccountDelete  uint64 = 21 // authenticated: erase the account from this relay
 
 	// ExtensionBase is the first operation code available to registered
 	// control extensions.
