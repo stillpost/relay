@@ -154,6 +154,12 @@ type Store interface {
 
 	// Prekeys.
 	AddPrekey(rec *PrekeyRec) error
+	// ReplacePrekeys swaps the device's unreserved pool for the given
+	// records in one transaction: reserved prekeys (already promised to a
+	// sender) survive, everything unreserved is discarded. Uploads are
+	// therefore authoritative - a re-upload clears orphans whose private
+	// halves a device no longer holds.
+	ReplacePrekeys(recs []*PrekeyRec) error
 	ReservePrekey(accountID, deviceID []byte, now time.Time) (*PrekeyRec, error)
 	PrekeyCount(accountID, deviceID []byte, now time.Time) (int, error)
 
@@ -453,6 +459,29 @@ func (s *MemStore) PushForDevice(accountID, deviceID []byte) (string, bool, erro
 	defer s.mu.RUnlock()
 	e, ok := s.push[deviceKey{h(accountID), h(deviceID)}]
 	return e, ok, nil
+}
+
+// ReplacePrekeys swaps the device's unreserved pool for recs, keeping
+// reserved prekeys (promised to in-flight senders) intact.
+func (s *MemStore) ReplacePrekeys(recs []*PrekeyRec) error {
+	if len(recs) == 0 {
+		return errors.New("store: replace with no records")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dk := deviceKey{h(recs[0].AccountID), h(recs[0].DeviceID)}
+	kept := s.prekeys[dk][:0:0]
+	for _, p := range s.prekeys[dk] {
+		if p.Reserved {
+			kept = append(kept, p)
+		}
+	}
+	for _, rec := range recs {
+		cp := *rec
+		kept = append(kept, &cp)
+	}
+	s.prekeys[dk] = kept
+	return nil
 }
 
 func (s *MemStore) AddPrekey(rec *PrekeyRec) error {
