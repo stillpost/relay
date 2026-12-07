@@ -191,6 +191,7 @@ func main() {
 	fmt.Printf("  relay host:     %s (TURN realm)\n", *rpID)
 	fmt.Printf("  endpoints:      GET %s/v1/descriptor  POST %s/v1/control  GET %s/v1/stream (WebSocket)\n", *baseURL, *baseURL, *baseURL)
 	fmt.Printf("  store:          %s\n", *storeKind)
+	fmt.Printf("  limits:         %d req/min per IP, %d control ops/min per device, %d envelopes/min per device\n", cfg.RateMax, cfg.CtlMax, cfg.SendMax)
 
 	errCh := make(chan error, 1)
 	go func() {
