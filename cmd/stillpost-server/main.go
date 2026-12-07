@@ -51,6 +51,9 @@ func main() {
 		pushSubj   = flag.String("push-subject", "", "VAPID contact for push (mailto:..., default: postmaster@<-rp-id>)")
 		quota      = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
 		maxTTL     = flag.Duration("transfer-max-ttl", 365*24*time.Hour, "cap on requested attachment retention, e.g. 720h; packs ask for the cap")
+		rateMax    = flag.Int("rate-max", 0, "requests per IP per minute; 0 keeps the default (240)")
+		ctlMax     = flag.Int("ctl-max", 0, "expensive control ops per device per minute; 0 keeps the default (180)")
+		sendMax    = flag.Int("send-max", 0, "peer envelopes per device per minute; 0 keeps the default (1200)")
 		turnListen = flag.String("turn-listen", "", "UDP host:port for STUN/TURN (default: the listen address); on Fly.io use fly-global-services:3478")
 		turnBind   = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
 		turnPorts  = flag.String("turn-ports", "", "UDP port range for relayed media, e.g. 50000-50100 (default: any)")
@@ -116,6 +119,15 @@ func main() {
 	cfg := api.Config{
 		BaseURL: *baseURL,
 		RPID:    *rpID,
+	}
+	if *rateMax > 0 {
+		cfg.RateMax = *rateMax
+	}
+	if *ctlMax > 0 {
+		cfg.CtlMax = *ctlMax
+	}
+	if *sendMax > 0 {
+		cfg.SendMax = *sendMax
 	}
 	if push != nil {
 		cfg.Push = push
