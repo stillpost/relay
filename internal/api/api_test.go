@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"net/url"
 	"stillpost/server/internal/api"
 	"stillpost/server/internal/cbor"
 	"stillpost/server/internal/cms"
@@ -189,6 +190,79 @@ func (h *harness) registerAs(id *testkit.Identity, prekeys int, handle string) s
 		h.t.Fatal("server account ID does not match the client-derived account ID")
 	}
 	return username
+}
+
+// lookupAs performs a LOOKUP for target's address from sender and
+// returns the raw status and body.
+func (h *harness) lookupAs(sender, target *testkit.Identity, username string) (uint64, *cbor.Map) {
+	h.t.Helper()
+	lookup, err := protocol.EncodeLookup(username + "@" + h.host())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return h.Do(sender, protocol.OpLookup, lookup)
+}
+
+// host returns the relay's own host for address assembly.
+func (h *harness) host() string {
+	h.t.Helper()
+	u, err := url.Parse(h.ts.URL)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return u.Host
+}
+
+// buildPeer seals one peer text message without submitting it.
+func (h *harness) buildPeer(sender *testkit.Identity, recipientAccount, recipientDevice, recipientServer, prekeySPKI []byte, text string) []byte {
+	h.t.Helper()
+	convID, err := cryptox.ConversationID(sender.AccountID, recipientAccount)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	payload, err := protocol.EncodePeerMessage(&protocol.PeerMessage{
+		ConversationID: convID,
+		ContentType:    protocol.PeerContentText,
+		CreatedAt:      h.nowSec(),
+		Text:           text,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	peer, err := testkit.BuildPeerMessage(sender, recipientAccount, recipientDevice, recipientServer,
+		prekeySPKI, payload, h.nowSec(), h.nowSec()+600)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return peer
+}
+
+func mustEncodeFetch(t *testing.T) *cbor.Map {
+	t.Helper()
+	fetch, err := protocol.EncodeFetch(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fetch
+}
+
+// lookupEntryFor returns the bundle entry for one specific device.
+func lookupEntryFor(t *testing.T, body *cbor.Map, deviceID []byte) *protocol.ContactEntry {
+	t.Helper()
+	_, _, _, _, _, entries, _, _, err := protocol.ParseLookupResponse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if string(e.DeviceID) == string(deviceID) {
+			if e.PrekeyID == nil || e.PrekeySPKI == nil {
+				t.Fatal("bundle entry has no reserved prekey")
+			}
+			return e
+		}
+	}
+	t.Fatalf("no bundle entry for the requested device (%d entries)", len(entries))
+	return nil
 }
 
 func lookupEntry(t *testing.T, body *cbor.Map) *protocol.ContactEntry {

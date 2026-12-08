@@ -299,3 +299,126 @@ func OpenPeerMessage(blob []byte, id *Identity, senderSigningSPKI []byte) (paylo
 }
 
 var _ = fmt.Sprintf // keep fmt for future deterministic-variant helpers
+
+// ---------------------------------------------------------------------------
+// SPT/1.1 helpers: second devices, manifest sets, flagged prekeys.
+// ---------------------------------------------------------------------------
+
+// SecondDevice derives another device of the same account: fresh device
+// keys, same root and account ID — the complete-manifest model of
+// SPT/1.1 §5.1.
+func (id *Identity) SecondDevice() (*Identity, error) {
+	d, err := NewIdentity()
+	if err != nil {
+		return nil, err
+	}
+	d.Root = id.Root
+	d.RootSPKI = id.RootSPKI
+	d.AccountID = id.AccountID
+	return d, nil
+}
+
+// ManifestFor signs a manifest for any device of this account with an
+// explicit status (SPT/1.1 §5.1): 0 active, 1 revoked, 2 expired.
+func (id *Identity) ManifestFor(dev *Identity, epoch, now, status uint64, validFor time.Duration) ([]byte, error) {
+	mf := &protocol.Manifest{
+		ProtocolVersion:       1,
+		AccountID:             id.AccountID,
+		DeviceID:              dev.DeviceID,
+		SigningFingerprint:    dev.SigningKID,
+		EncryptionFingerprint: dev.EncryptionSKI,
+		CreatedAt:             now,
+		Epoch:                 epoch,
+		Status:                status,
+		ValidFrom:             now,
+		ValidUntil:            now + uint64(validFor.Seconds()),
+	}
+	payload, err := protocol.EncodeManifest(mf)
+	if err != nil {
+		return nil, err
+	}
+	return cose.Sign(id.Root, id.SigningKIDOfRoot(), payload, []byte(cryptox.ExternalAAD), cryptox.ContentType)
+}
+
+// ManifestSet builds a MANIFEST_UPDATE body (§5.1): the complete set of
+// root-signed manifests, one per device, all at one epoch.
+func (id *Identity) ManifestSet(epoch, now uint64, validFor time.Duration, devices []*Identity, statuses []uint64) (*cbor.Map, error) {
+	if len(devices) != len(statuses) {
+		return nil, fmt.Errorf("testkit: devices and statuses differ in length")
+	}
+	var set []any
+	for i, dev := range devices {
+		c, err := id.ManifestFor(dev, epoch, now, statuses[i], validFor)
+		if err != nil {
+			return nil, err
+		}
+		set = append(set, c)
+	}
+	return cbor.NewMap(cbor.KV{Key: uint64(0), Val: set}), nil
+}
+
+// NewPrekeyFlagged generates the flagged reusable last-resort prekey
+// (§7.1, record label 6) and tracks its private half for decryption.
+func (id *Identity) NewPrekeyFlagged(now uint64, ttl time.Duration) ([]byte, error) {
+	return id.newPrekey(now, ttl, true)
+}
+
+// newPrekey is the shared prekey generator; lastResort sets record
+// label 6.
+func (id *Identity) newPrekey(now uint64, ttl time.Duration, lastResort bool) ([]byte, error) {
+	seed, err := cryptox.NewMLKEM1024Seed()
+	if err != nil {
+		return nil, err
+	}
+	dk, err := cryptox.MLKEM1024FromSeed(seed)
+	if err != nil {
+		return nil, err
+	}
+	prekeyID, err := identity.NewID128()
+	if err != nil {
+		return nil, err
+	}
+	spub := cryptox.MLKEMSPKI(dk.EncapsulationKey())
+	ski := cryptox.Fingerprint(spub)
+	id.prekeys[string(ski)] = dk
+	rec := &protocol.PrekeyRecord{
+		AccountID: id.AccountID,
+		DeviceID:  id.DeviceID,
+		PrekeyID:  prekeyID,
+		SPKI:      spub,
+		CreatedAt: now,
+		ExpiresAt: now + uint64(ttl.Seconds()),
+	}
+	if lastResort {
+		rec.LastResort = 1
+	}
+	payload, err := protocol.EncodePrekeyRecord(rec)
+	if err != nil {
+		return nil, err
+	}
+	return cose.Sign(id.Sign, id.SigningKID, payload, []byte(cryptox.ExternalAAD), cryptox.ContentType)
+}
+
+// DeviceAdd builds a DEVICE_ADD body for this device joining an existing
+// account (§5.7/SPT/1.1 §5.1): root-signed manifest at the account's next
+// epoch, plus prekey records.
+func (id *Identity) DeviceAdd(now, epoch uint64, prekeys int) (*cbor.Map, error) {
+	manifest, err := id.ManifestFor(id, epoch, now, protocol.DeviceStatusActive, 30*24*time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	var recs [][]byte
+	for i := 0; i < prekeys; i++ {
+		rec, err := id.NewPrekey(now, 14*24*time.Hour)
+		if err != nil {
+			return nil, err
+		}
+		recs = append(recs, rec)
+	}
+	return protocol.EncodeDeviceAdd(&protocol.DeviceAddRequest{
+		ManifestCOSE:   manifest,
+		SigningSPKI:    id.SigningSPKI,
+		EncryptionSPKI: id.EncryptionSPKI,
+		Prekeys:        recs,
+	})
+}

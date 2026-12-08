@@ -88,9 +88,9 @@ type SPT1_1Vector struct {
 		Statuses   []uint64 `json:"statuses"`
 	} `json:"manifest_update"`
 	PrekeyFlag struct {
-		Flagged        string `json:"flagged"`
-		Ordinary       string `json:"ordinary"`
-		SigningSPKI    string `json:"signing_spki"`
+		Flagged     string `json:"flagged"`
+		Ordinary    string `json:"ordinary"`
+		SigningSPKI string `json:"signing_spki"`
 	} `json:"prekey_flag"`
 	PeerMessageLastResort string `json:"peer_message_last_resort"`
 }
@@ -1019,7 +1019,13 @@ func verifySPT1_1(v *SPT1_1Vector) error {
 	if v == nil {
 		return errors.New("spt1_1: vector missing")
 	}
-	h := func(s string) []byte { b, err := hex.DecodeString(s); if err != nil { panic(err) }; return b }
+	h := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			panic(err)
+		}
+		return b
+	}
 	rootPub, err := cryptox.ParseMLDSASPKI(h(v.ManifestUpdate.RootSPKI))
 	if err != nil {
 		return fmt.Errorf("spt1_1: root spki: %w", err)

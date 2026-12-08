@@ -413,7 +413,7 @@ func (s *SQLiteStore) ReservePrekey(accountID, deviceID []byte, now time.Time) (
 	p := &PrekeyRec{Reserved: true, ReservedAt: now}
 	var created, expires int64
 	err := s.db.QueryRow(`UPDATE prekeys SET reserved = 1, reserved_at = ?
-		WHERE rowid = (SELECT rowid FROM prekeys WHERE account = ? AND device = ? AND reserved = 0 AND expires > ? ORDER BY created LIMIT 1)
+		WHERE rowid = (SELECT rowid FROM prekeys WHERE account = ? AND device = ? AND reserved = 0 AND last_resort = 0 AND expires > ? ORDER BY created LIMIT 1)
 		RETURNING account, device, prekey_id, spki, created, expires`,
 		ns(now), accountID, deviceID, ns(now)).Scan(&p.AccountID, &p.DeviceID, &p.PrekeyID, &p.SPKI, &created, &expires)
 	if err != nil {
@@ -425,7 +425,7 @@ func (s *SQLiteStore) ReservePrekey(accountID, deviceID []byte, now time.Time) (
 
 func (s *SQLiteStore) PrekeyCount(accountID, deviceID []byte, now time.Time) (int, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM prekeys WHERE account = ? AND device = ? AND reserved = 0 AND expires > ?`, accountID, deviceID, ns(now)).Scan(&n)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM prekeys WHERE account = ? AND device = ? AND reserved = 0 AND last_resort = 0 AND expires > ?`, accountID, deviceID, ns(now)).Scan(&n)
 	return n, err
 }
 
