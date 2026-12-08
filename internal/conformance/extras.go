@@ -73,6 +73,26 @@ type Extras struct {
 	ControlFraming *ControlVector     `json:"control_framing,omitempty"`
 	HandleProbe    *HandleProbeVector `json:"handle_probe,omitempty"`
 	Backup         *BackupVector      `json:"backup,omitempty"`
+	SPT1_1         *SPT1_1Vector      `json:"spt1_1,omitempty"`
+}
+
+// SPT1_1Vector covers the SPT/1.1 wire shapes: the complete root-signed
+// manifest set of MANIFEST_UPDATE (§5.1), the flagged last-resort prekey
+// record (§7.1, label 6), and a peer message marked with label 12 (§7.2).
+type SPT1_1Vector struct {
+	ManifestUpdate struct {
+		Epoch      uint64   `json:"epoch"`
+		ValidUntil uint64   `json:"valid_until"`
+		RootSPKI   string   `json:"root_spki"`
+		Manifests  []string `json:"manifests"`
+		Statuses   []uint64 `json:"statuses"`
+	} `json:"manifest_update"`
+	PrekeyFlag struct {
+		Flagged        string `json:"flagged"`
+		Ordinary       string `json:"ordinary"`
+		SigningSPKI    string `json:"signing_spki"`
+	} `json:"prekey_flag"`
+	PeerMessageLastResort string `json:"peer_message_last_resort"`
 }
 
 // The plaintext of attachment vectors is a rule, not data, so a vector
@@ -336,7 +356,10 @@ func generateExtras(p Party, k *keys) (Extras, error) {
 	if err != nil {
 		return x, err
 	}
-	x.Backup, err = genBackup()
+	if x.Backup, err = genBackup(); err != nil {
+		return x, err
+	}
+	x.SPT1_1, err = genSPT1_1(p, k)
 	return x, err
 }
 
@@ -359,7 +382,10 @@ func verifyExtras(x Extras) error {
 	if err := verifyHandleProbe(x.HandleProbe); err != nil {
 		return err
 	}
-	return verifyBackup(x.Backup)
+	if err := verifyBackup(x.Backup); err != nil {
+		return err
+	}
+	return verifySPT1_1(x.SPT1_1)
 }
 
 // ---------------------------------------------------------------------------
@@ -895,4 +921,167 @@ func mustOpen(containerHex string, secret []byte) *cbor.Map {
 		panic(err)
 	}
 	return m
+}
+
+// ---------------------------------------------------------------------------
+// SPT/1.1 vectors: MANIFEST_UPDATE set, flagged prekey record, flagged
+// peer message (sections 5-7).
+// ---------------------------------------------------------------------------
+
+func genSPT1_1(p Party, k *keys) (*SPT1_1Vector, error) {
+	const epoch = 9
+	const validUntil = fixtureCreated + 30*86400
+	aID, _ := hex.DecodeString(p.AccountID)
+	signSPKI, _ := hex.DecodeString(p.SigningSPKI)
+	encSPKI, _ := hex.DecodeString(p.EncryptionSPKI)
+	rootSPKI, _ := hex.DecodeString(p.RootSPKI)
+	dev1 := bytes.Repeat([]byte{0xA1}, 16)
+	dev2 := bytes.Repeat([]byte{0xA2}, 16)
+	rootKID := cryptox.Fingerprint(rootSPKI)
+	signKID := cryptox.Fingerprint(signSPKI)
+
+	mk := func(device []byte, status uint64) (string, error) {
+		payload, err := protocol.EncodeManifest(&protocol.Manifest{
+			ProtocolVersion: 1, AccountID: aID, DeviceID: device,
+			SigningFingerprint: cryptox.Fingerprint(signSPKI), EncryptionFingerprint: cryptox.Fingerprint(encSPKI),
+			CreatedAt: fixtureCreated, Epoch: epoch, Status: status,
+			ValidFrom: fixtureCreated, ValidUntil: validUntil,
+		})
+		if err != nil {
+			return "", err
+		}
+		c, err := cose.Sign(k.root, rootKID, payload, []byte(cryptox.ExternalAAD), cryptox.ContentType)
+		if err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(c), nil
+	}
+	m1, err := mk(dev1, protocol.DeviceStatusActive)
+	if err != nil {
+		return nil, err
+	}
+	m2, err := mk(dev2, protocol.DeviceStatusRevoked)
+	if err != nil {
+		return nil, err
+	}
+
+	mkPrekey := func(lastResort uint64, ttl uint64) (string, error) {
+		prekeyID := bytes.Repeat([]byte{0xA3}, 16)
+		spki, _ := hex.DecodeString(p.EncryptionSPKI)
+		payload, err := protocol.EncodePrekeyRecord(&protocol.PrekeyRecord{
+			AccountID: aID, DeviceID: dev1, PrekeyID: prekeyID, SPKI: spki,
+			CreatedAt: fixtureCreated, ExpiresAt: fixtureCreated + ttl, LastResort: lastResort,
+		})
+		if err != nil {
+			return "", err
+		}
+		c, err := cose.Sign(k.sign, signKID, payload, []byte(cryptox.ExternalAAD), cryptox.ContentType)
+		if err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(c), nil
+	}
+	flagged, err := mkPrekey(1, 90*86400)
+	if err != nil {
+		return nil, err
+	}
+	ordinary, err := mkPrekey(0, 7*86400)
+	if err != nil {
+		return nil, err
+	}
+
+	conv, err := cryptox.ConversationID(aID, bytes.Repeat([]byte{0xB2}, 48))
+	if err != nil {
+		return nil, err
+	}
+	pm, err := protocol.EncodePeerMessage(&protocol.PeerMessage{
+		ConversationID: conv, ContentType: protocol.PeerContentText,
+		CreatedAt: fixtureCreated, Text: "last-resort", LastResort: 1,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	v := &SPT1_1Vector{}
+	v.ManifestUpdate.Epoch = epoch
+	v.ManifestUpdate.ValidUntil = validUntil
+	v.ManifestUpdate.RootSPKI = p.RootSPKI
+	v.ManifestUpdate.Manifests = []string{m1, m2}
+	v.ManifestUpdate.Statuses = []uint64{protocol.DeviceStatusActive, protocol.DeviceStatusRevoked}
+	v.PrekeyFlag.Flagged = flagged
+	v.PrekeyFlag.Ordinary = ordinary
+	v.PrekeyFlag.SigningSPKI = p.SigningSPKI
+	v.PeerMessageLastResort = hex.EncodeToString(pm)
+	return v, nil
+}
+
+func verifySPT1_1(v *SPT1_1Vector) error {
+	if v == nil {
+		return errors.New("spt1_1: vector missing")
+	}
+	h := func(s string) []byte { b, err := hex.DecodeString(s); if err != nil { panic(err) }; return b }
+	rootPub, err := cryptox.ParseMLDSASPKI(h(v.ManifestUpdate.RootSPKI))
+	if err != nil {
+		return fmt.Errorf("spt1_1: root spki: %w", err)
+	}
+	if len(v.ManifestUpdate.Manifests) != 2 || len(v.ManifestUpdate.Statuses) != 2 {
+		return errors.New("spt1_1: manifest set must hold two devices")
+	}
+	for i, mh := range v.ManifestUpdate.Manifests {
+		ms, err := cose.Parse(h(mh))
+		if err != nil {
+			return fmt.Errorf("spt1_1: manifest %d: %w", i, err)
+		}
+		if err := ms.Verify(rootPub, []byte(cryptox.ExternalAAD), cryptox.ContentType); err != nil {
+			return fmt.Errorf("spt1_1: manifest %d: %w", i, err)
+		}
+		mf, err := protocol.ParseManifest(ms.Payload)
+		if err != nil {
+			return fmt.Errorf("spt1_1: manifest %d: %w", i, err)
+		}
+		if mf.Epoch != v.ManifestUpdate.Epoch || mf.ValidUntil != v.ManifestUpdate.ValidUntil {
+			return fmt.Errorf("spt1_1: manifest %d fields differ from the vector", i)
+		}
+		if mf.Status != v.ManifestUpdate.Statuses[i] {
+			return fmt.Errorf("spt1_1: manifest %d status differs", i)
+		}
+		if mf.Status == protocol.DeviceStatusActive && mf.DeviceID[0] != 0xA1 {
+			return errors.New("spt1_1: active manifest must be device A1")
+		}
+		if mf.Status == protocol.DeviceStatusRevoked && mf.DeviceID[0] != 0xA2 {
+			return errors.New("spt1_1: revoked manifest must be device A2")
+		}
+	}
+	signPub, err := cryptox.ParseMLDSASPKI(h(v.PrekeyFlag.SigningSPKI))
+	if err != nil {
+		return fmt.Errorf("spt1_1: signing spki: %w", err)
+	}
+	for _, c := range []struct {
+		name string
+		raw  string
+		want uint64
+	}{{"flagged", v.PrekeyFlag.Flagged, 1}, {"ordinary", v.PrekeyFlag.Ordinary, 0}} {
+		rs, err := cose.Parse(h(c.raw))
+		if err != nil {
+			return fmt.Errorf("spt1_1: prekey %s: %w", c.name, err)
+		}
+		if err := rs.Verify(signPub, []byte(cryptox.ExternalAAD), cryptox.ContentType); err != nil {
+			return fmt.Errorf("spt1_1: prekey %s: %w", c.name, err)
+		}
+		rec, err := protocol.ParsePrekeyRecord(rs.Payload)
+		if err != nil {
+			return fmt.Errorf("spt1_1: prekey %s: %w", c.name, err)
+		}
+		if rec.LastResort != c.want {
+			return fmt.Errorf("spt1_1: prekey %s label 6 mismatch", c.name)
+		}
+	}
+	pm, err := protocol.ParsePeerMessage(h(v.PeerMessageLastResort))
+	if err != nil {
+		return fmt.Errorf("spt1_1: peer message: %w", err)
+	}
+	if pm.LastResort != 1 {
+		return errors.New("spt1_1: peer message label 12 must be 1")
+	}
+	return nil
 }

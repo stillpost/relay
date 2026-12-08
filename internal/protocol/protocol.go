@@ -610,14 +610,20 @@ func EncodePrekeyRecord(p *PrekeyRecord) ([]byte, error) {
 	if len(p.PrekeyID) != 16 {
 		return nil, errors.New("protocol: prekey id must be 16 octets")
 	}
-	return cbor.Encode(cbor.NewMap(
-		cbor.KV{Key: uint64(0), Val: p.AccountID},
-		cbor.KV{Key: uint64(1), Val: p.DeviceID},
-		cbor.KV{Key: uint64(2), Val: p.PrekeyID},
-		cbor.KV{Key: uint64(3), Val: p.SPKI},
-		cbor.KV{Key: uint64(4), Val: p.CreatedAt},
-		cbor.KV{Key: uint64(5), Val: p.ExpiresAt},
-	))
+	pairs := []cbor.KV{
+		{Key: uint64(0), Val: p.AccountID},
+		{Key: uint64(1), Val: p.DeviceID},
+		{Key: uint64(2), Val: p.PrekeyID},
+		{Key: uint64(3), Val: p.SPKI},
+		{Key: uint64(4), Val: p.CreatedAt},
+		{Key: uint64(5), Val: p.ExpiresAt},
+	}
+	// Label 6 is absent on ordinary prekeys, so 1.0 bytes are unchanged
+	// (SPT/1.1 §7.1).
+	if p.LastResort == 1 {
+		pairs = append(pairs, cbor.KV{Key: uint64(6), Val: uint64(1)})
+	}
+	return cbor.Encode(cbor.NewMap(pairs...))
 }
 
 // ParsePrekeyRecord decodes a prekey record payload.
@@ -1278,6 +1284,10 @@ type PeerMessage struct {
 	RecipientAccountID []byte
 	RecipientDeviceID  []byte
 	MessageID          []byte
+	// LastResort (label 12, SPT/1.1 §7.2): 1 = the sender sealed this
+	// letter to the recipient's flagged reusable last-resort prekey; the
+	// client discloses the degraded channel to the user.
+	LastResort uint64
 }
 
 // EncodePeerMessage serialises the peer-message payload.
@@ -1311,6 +1321,9 @@ func EncodePeerMessage(p *PeerMessage) ([]byte, error) {
 		if id.val != nil {
 			pairs = append(pairs, cbor.KV{Key: id.key, Val: id.val})
 		}
+	}
+	if p.LastResort == 1 {
+		pairs = append(pairs, cbor.KV{Key: uint64(12), Val: uint64(1)})
 	}
 	return cbor.Encode(cbor.NewMap(pairs...))
 }
@@ -1373,6 +1386,11 @@ func ParsePeerMessage(payload []byte) (*PeerMessage, error) {
 	}
 	if v, ok := m.GetUint(11); ok {
 		if p.MessageID, err = cbor.AsBytes(v); err != nil {
+			return nil, err
+		}
+	}
+	if pv, pok := m.GetUint(12); pok {
+		if p.LastResort, err = cbor.AsUint(pv); err != nil {
 			return nil, err
 		}
 	}
