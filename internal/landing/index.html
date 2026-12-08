@@ -130,7 +130,7 @@
     <nav>
       <a href="#protocol">Protocol</a>
       <a href="#security">Security model</a>
-      <a href="#clients">Clients</a>
+      <a href="/clients/">Clients</a>
       <a href="#relays">Relays</a>
       <a href="https://github.com/stillpost">Source</a>
     </nav>
@@ -173,11 +173,8 @@
 
     <section id="clients">
       <h2><span class="no">03</span>Clients</h2>
-      <div class="cols">
-        <div class="card"><h3>Web</h3><p>Full client in the browser: letters, attachments, groups, calls, voice notes. Runs entirely client-side over WebAssembly.<br><a href="https://web.stillpost.dev">web.stillpost.dev</a></p></div>
-        <div class="card"><h3>macOS</h3><p>Native client on the shared Rust core: the same protocol, calls, groups, and attachments with a desktop interface.<br><a href="https://github.com/stillpost/client-macos">client-macos</a></p></div>
-        <div class="card"><h3>Further ports</h3><p>Android, iOS, Windows, terminal, and Linux clients are planned on the same core, in that order of priority.</p></div>
-      </div>
+      <p>Every client is a thin interface over one shared Rust core, held to the same behaviour by a shared conformance suite. The web client and the macOS app are live today; Android, iOS, Windows, a terminal client, and three Linux ports are in development.</p>
+      <p><a href="/clients/">See all clients and their status →</a></p>
     </section>
 
     <section id="relays">

@@ -2,7 +2,8 @@
 //
 // Endpoints:
 //
-//	GET  /v1/descriptor   public trust metadata (the only unauthenticated
+//	GET  /descriptor      public trust metadata, unversioned bootstrap alias
+//	GET  /v1/descriptor   the same, versioned (the only unauthenticated
 //	                      application data, per specification §9.1)
 //	POST /v1/control      signed and encrypted CONTROL_REQUEST (client) and
 //	                      FEDERATION_CONTROL (server) envelopes
@@ -201,6 +202,11 @@ func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 	mux := http.NewServeMux()
 	landing.Install(mux)
 	mux.HandleFunc("GET /v1/descriptor", s.handleDescriptor)
+	// Bootstrap alias: a client that does not yet know which major version
+	// a relay speaks fetches the descriptor from the unversioned path first,
+	// reads the descriptor's version (label 0), then talks /v<major>/....
+	// /v1/descriptor keeps working for clients pinned to the old path.
+	mux.HandleFunc("GET /descriptor", s.handleDescriptor)
 	mux.HandleFunc("POST /v1/control", s.handleControl)
 	mux.HandleFunc("GET /v1/stream", s.handleStream)
 	s.mux = mux

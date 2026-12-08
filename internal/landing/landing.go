@@ -42,7 +42,11 @@ func Install(mux *http.ServeMux) {
 	mux.HandleFunc("GET /spec", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/spec/", http.StatusMovedPermanently)
 	})
-	mux.HandleFunc("GET /spec/", serveSpec)
+	mux.HandleFunc("GET /spec/", servePage("/spec/", ""))
+	mux.HandleFunc("GET /clients", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/clients/", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET /clients/", servePage("/clients/", "clients/"))
 }
 
 // negotiateFormat picks the rendering a client asked for. ssg publishes the
@@ -59,10 +63,19 @@ func negotiateFormat(accept string) (ext, contentType string) {
 	}
 }
 
-// serveSpec serves /spec/<page> from the embedded site output, honouring
-// Accept-based content negotiation and direct extension requests.
-func serveSpec(w http.ResponseWriter, r *http.Request) {
-	p := strings.TrimPrefix(r.URL.Path, "/spec/")
+// servePage serves one site section from the embedded output: a URL prefix
+// ("/spec/") backed by a subdirectory of the ssg dist ("" for the root,
+// "clients/" for /clients/). Honours Accept-based content negotiation and
+// direct extension requests.
+func servePage(urlPrefix, dir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		siteFile(w, r, urlPrefix, dir)
+	}
+}
+
+// siteFile resolves one page of the embedded site.
+func siteFile(w http.ResponseWriter, r *http.Request, urlPrefix, dir string) {
+	p := strings.TrimPrefix(r.URL.Path, urlPrefix)
 	// A trailing slash or directory-style URL means the page's index.
 	isDir := p == "" || strings.HasSuffix(p, "/")
 	p = strings.Trim(p, "/")
@@ -92,7 +105,7 @@ func serveSpec(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	b, err := specFiles.ReadFile("spec/" + p)
+	b, err := specFiles.ReadFile("spec/" + dir + p)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -105,8 +118,8 @@ func serveSpec(w http.ResponseWriter, r *http.Request) {
 		// (Link rel=alternate), so text-capable clients can find them.
 		w.Header().Set("X-SSG-Format", format)
 		if ext == ".html" {
-			base := strings.TrimSuffix(p, ext)
-			w.Header().Set("Link", "</spec/"+base+".md>; rel=\"alternate\", </spec/"+base+".txt>; rel=\"alternate\"")
+			base := strings.TrimSuffix(urlPrefix, "/") + "/" + strings.TrimSuffix(p, ext)
+			w.Header().Set("Link", "<"+base+".md>; rel=\"alternate\", <"+base+".txt>; rel=\"alternate\"")
 		}
 	}
 	_, _ = w.Write(b)
