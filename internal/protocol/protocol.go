@@ -99,6 +99,10 @@ const (
 	OpDeviceAdd      uint64 = 19 // root-signed device add/revoke (§5.7)
 	OpPairingRespond uint64 = 20 // deposit a pairing response blob (§17.1)
 	OpAccountDelete  uint64 = 21 // authenticated: erase the account from this relay
+	// OpManifestUpdate (SPT/1.1 §5.1): publishes the complete root-signed
+	// manifest set (one manifest per device, same epoch); revocation and
+	// refresh ride it.
+	OpManifestUpdate uint64 = 22
 
 	// ExtensionBase is the first operation code available to registered
 	// control extensions.
@@ -160,6 +164,9 @@ const (
 	StatusTransferQuota        uint64 = 25
 	StatusTransferNotFound     uint64 = 26
 	StatusPairingNotFound      uint64 = 27 // no live pairing beacon for this key (§17.1)
+	// StatusManifestExpired (SPT/1.1 §6.2): the account's manifest has
+	// lapsed; only MANIFEST_UPDATE (and LOOKUP) are accepted.
+	StatusManifestExpired uint64 = 28
 )
 
 // StatusName maps a status to its specification name.
@@ -209,6 +216,8 @@ func StatusName(s uint64) string {
 		return "TRANSFER_NOT_FOUND"
 	case StatusPairingNotFound:
 		return "PAIRING_NOT_FOUND"
+	case StatusManifestExpired:
+		return "MANIFEST_EXPIRED"
 	case StatusQueueFull:
 		return "QUEUE_FULL"
 	case StatusProfileRejected:
@@ -428,6 +437,10 @@ type ContactEntry struct {
 	// the account manifest there; the account-level label 2 remains the
 	// first device's manifest for compatibility.
 	ManifestCOSE []byte
+	// LastResort (device-entry label 6, SPT/1.1 §7.1): the prekey handed
+	// out with this entry is the device's flagged reusable last-resort
+	// key; the sender marks the letter with peer label 12.
+	LastResort bool
 }
 
 // EncodeLookupResponse builds a contact bundle. manifestCOSE is the
@@ -451,6 +464,9 @@ func EncodeLookupResponse(accountID, rootSPKI, manifestCOSE, serverID, descripto
 		}
 		if c.ManifestCOSE != nil {
 			pairs = append(pairs, cbor.KV{Key: uint64(5), Val: c.ManifestCOSE})
+		}
+		if c.LastResort {
+			pairs = append(pairs, cbor.KV{Key: uint64(6), Val: uint64(1)})
 		}
 		devs = append(devs, cbor.NewMap(pairs...))
 	}
@@ -535,6 +551,14 @@ func ParseLookupResponse(m *cbor.Map) (accountID, rootSPKI, manifestCOSE, server
 				return
 			}
 		}
+		if pv, pok := em.GetUint(6); pok {
+			u, uerr := cbor.AsUint(pv)
+			if uerr != nil {
+				err = uerr
+				return
+			}
+			c.LastResort = u == 1
+		}
 		entries = append(entries, c)
 	}
 	if createdAt, err = emGetUint(m, 5); err != nil {
@@ -576,6 +600,9 @@ type PrekeyRecord struct {
 	SPKI      []byte
 	CreatedAt uint64
 	ExpiresAt uint64
+	// LastResort (label 6, SPT/1.1 §7.1): 1 = the flagged reusable
+	// last-resort prekey; 0/absent = an ordinary one-time prekey.
+	LastResort uint64
 }
 
 // EncodePrekeyRecord serialises a prekey record payload.
@@ -630,6 +657,13 @@ func ParsePrekeyRecord(payload []byte) (*PrekeyRecord, error) {
 	}
 	if p.ExpiresAt, err = emGetUint(m, 5); err != nil {
 		return nil, err
+	}
+	if pv, pok := m.GetUint(6); pok {
+		if u, err := cbor.AsUint(pv); err != nil {
+			return nil, err
+		} else {
+			p.LastResort = u
+		}
 	}
 	return p, nil
 }
