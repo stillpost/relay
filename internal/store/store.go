@@ -192,6 +192,9 @@ type Store interface {
 	// Replay/deduplication: reports whether key was already seen within the
 	// window, and records it.
 	Seen(key []byte, window time.Duration, now time.Time) bool
+	// Unsee forgets a key recorded by Seen, so a delivery that failed before
+	// reaching the queue can be retried with the same signed bytes.
+	Unsee(key []byte)
 }
 
 // ---------------------------------------------------------------------------
@@ -777,4 +780,10 @@ func (s *MemStore) Seen(key []byte, window time.Duration, now time.Time) bool {
 	}
 	s.replay[k] = now.Add(window)
 	return false
+}
+
+func (s *MemStore) Unsee(key []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.replay, h(key))
 }

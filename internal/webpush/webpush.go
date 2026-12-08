@@ -20,12 +20,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -86,7 +88,7 @@ func newSender(key *ecdsa.PrivateKey, subject string) *Sender {
 		priv:     key,
 		pubB64:   base64.RawURLEncoding.EncodeToString(raw),
 		subject:  subject,
-		client:   &http.Client{Timeout: 10 * time.Second},
+		client:   guardedClient(),
 		lastSent: map[string]time.Time{},
 	}
 }
@@ -143,7 +145,7 @@ func (s *Sender) vapidJWT(aud string, now time.Time) (string, error) {
 // own so a ring is never collapsed into a mail ping).
 func (s *Sender) Ping(endpoint string, ttl time.Duration, urgency, collapse string) Outcome {
 	u, err := url.Parse(endpoint)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+	if err != nil || u.Scheme != "https" {
 		return Gone
 	}
 	aud := u.Scheme + "://" + u.Host
@@ -175,4 +177,37 @@ func (s *Sender) Ping(endpoint string, ttl time.Duration, urgency, collapse stri
 	default:
 		return TempFail
 	}
+}
+
+// guardedClient is the HTTP client used to reach push services. The endpoint
+// URL is chosen by the account holder, so the relay must not become a
+// request forger: connections to loopback, private, link-local and other
+// non-public addresses are refused at connect time (after DNS resolution,
+// so rebinding cannot slip past), and redirects are not followed.
+func guardedClient() *http.Client {
+	d := &net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			if ip := net.ParseIP(host); ip == nil || !publicIP(ip) {
+				return fmt.Errorf("webpush: refusing non-public address %s", host)
+			}
+			return nil
+		},
+	}
+	return &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     &http.Transport{DialContext: d.DialContext, Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func publicIP(ip net.IP) bool {
+	return !(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() ||
+		// 100.64.0.0/10 shared address space (carrier NAT, cloud metadata neighbours).
+		(ip.To4() != nil && ip[12] == 100 && ip[13]&0xc0 == 64))
 }

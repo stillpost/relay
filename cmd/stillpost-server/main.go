@@ -60,6 +60,7 @@ func main() {
 		turnListen   = flag.String("turn-listen", "", "UDP host:port for STUN/TURN (default: the listen address); on Fly.io use fly-global-services:3478")
 		turnBind     = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
 		turnPorts    = flag.String("turn-ports", "", "UDP port range for relayed media, e.g. 50000-50100 (default: any)")
+		turnPrivate  = flag.Bool("turn-allow-private-peers", false, "let TURN relay to loopback/private peer addresses (local development only)")
 		turnIP       = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
 	)
 	flag.Parse()
@@ -174,7 +175,7 @@ func main() {
 		if u, err := url.Parse(*baseURL); err == nil && u.Hostname() != "" {
 			advertise = u.Hostname()
 		}
-		o := ice.Options{Listen: *addr, RelayIP: ip, Realm: *rpID, AdvertiseHost: advertise, RelayBind: *turnBind}
+		o := ice.Options{Listen: *addr, RelayIP: ip, Realm: *rpID, AdvertiseHost: advertise, RelayBind: *turnBind, AllowPrivatePeers: *turnPrivate}
 		if *turnListen != "" {
 			o.Listen = *turnListen
 		}
@@ -206,6 +207,10 @@ func main() {
 		Addr:              *addr,
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
+		// Bodies reach 16 MiB; two minutes still admits slow mobile uplinks
+		// while ending slow-drip connections.
+		ReadTimeout: 2 * time.Minute,
+		IdleTimeout: 2 * time.Minute,
 	}
 
 	fmt.Printf("Stillpost Server (SPT/1)\n")

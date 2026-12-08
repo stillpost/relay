@@ -632,3 +632,7 @@ func (s *SQLiteStore) TransferUsage(owner []byte, now time.Time) (int64, error) 
 
 var _ Store = (*SQLiteStore)(nil)
 var _ Store = (*MemStore)(nil)
+
+func (s *SQLiteStore) Unsee(key []byte) {
+	_, _ = s.db.Exec(`DELETE FROM replay WHERE k = ?`, key)
+}

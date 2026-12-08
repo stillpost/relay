@@ -466,6 +466,14 @@ func (s *Server) handleUnregistered(w http.ResponseWriter, req *request, now tim
 		http.Error(w, "framing error", http.StatusBadRequest)
 		return
 	}
+	// Replay cache for the unauthenticated path (REGISTER, DEVICE_ADD,
+	// pairing). Held only for the envelope's own lifetime: ids here are
+	// chosen by anyone, so a long window would let strangers fill the table,
+	// and a replay past expiry already fails checkTimes.
+	if s.st.Seen(append([]byte("unreg:"), req.env.MessageID...), s.cfg.ControlTTL+2*s.cfg.Skew, now) {
+		http.Error(w, "framing error", http.StatusBadRequest)
+		return
+	}
 	switch op {
 	case protocol.OpHandleCheck:
 		// A pre-registration availability probe (§8): the reply is sealed
@@ -1321,7 +1329,14 @@ func (s *Server) routePeerEnvelope(dev *store.Device, signPub *mldsa.PublicKey, 
 	if pEnv.RecipientServerID != nil && string(pEnv.RecipientServerID) != string(s.keys.ServerID) {
 		return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusServerMismatch}
 	}
-	return s.queueLocal(pEnv, blob, now)
+	seenKey := append([]byte("peer:"), pEnv.MessageID...)
+	res := s.queueLocal(pEnv, blob, now)
+	if res.Status != protocol.StatusOK {
+		// A letter that never reached the queue must stay retryable with the
+		// same signed bytes (§15.3, §22.3).
+		s.st.Unsee(seenKey)
+	}
+	return res
 }
 
 func (s *Server) queueLocal(pEnv *envelope.Envelope, blob []byte, now time.Time) *protocol.SendResult {

@@ -191,3 +191,67 @@ func TestCallSignalIsShortLived(t *testing.T) {
 		t.Fatal("stale call signal still queued")
 	}
 }
+
+// A letter refused for a full mailbox never reached the queue, so the same
+// signed bytes must still be accepted once there is room (§15.3, §22.3).
+func TestRefusedLetterStaysRetryable(t *testing.T) {
+	h := newHarness(t, func(c *api.Config) { c.QueueMaxItems = 1 })
+	ida, _ := testkit.NewIdentity()
+	idb, _ := testkit.NewIdentity()
+	h.register(ida, 1)
+	userB := h.register(idb, 5)
+	l, _ := protocol.EncodeLookup(userB)
+	conv, _ := cryptox.ConversationID(ida.AccountID, idb.AccountID)
+	var blobs [][]byte
+	for i := 0; i < 2; i++ {
+		_, lb := h.Do(ida, protocol.OpLookup, l)
+		payload, _ := protocol.EncodePeerMessage(&protocol.PeerMessage{ConversationID: conv, ContentType: protocol.PeerContentText, CreatedAt: h.nowSec(), Text: "x"})
+		blob, _ := testkit.BuildPeerMessage(ida, idb.AccountID, idb.DeviceID, nil, lookupEntry(t, lb).PrekeySPKI, payload, h.nowSec(), h.nowSec()+600)
+		blobs = append(blobs, blob)
+	}
+	first, _, _ := envelope.Open(blobs[0])
+	if got := h.sendRaw(ida, blobs[0]); got != protocol.StatusOK {
+		t.Fatalf("first letter: %s", protocol.StatusName(got))
+	}
+	if got := h.sendRaw(ida, blobs[1]); got != protocol.StatusQueueFull {
+		t.Fatalf("second letter: %s, want QUEUE_FULL", protocol.StatusName(got))
+	}
+	ack, _ := protocol.EncodeAck([][]byte{first.MessageID})
+	if st, _ := h.Do(idb, protocol.OpAck, ack); st != protocol.StatusOK {
+		t.Fatalf("ack: %s", protocol.StatusName(st))
+	}
+	if got := h.sendRaw(ida, blobs[1]); got != protocol.StatusOK {
+		t.Fatalf("retry of the same bytes: %s, want OK", protocol.StatusName(got))
+	}
+}
+
+// A captured unauthenticated request (here: REGISTER) cannot be replayed.
+func TestUnregisteredReplayRefused(t *testing.T) {
+	h := newHarness(t)
+	id, _ := testkit.NewIdentity()
+	manifest, err := id.Manifest(1, h.nowSec(), 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := protocol.EncodeRegister(&protocol.RegisterRequest{
+		RootSPKI: id.RootSPKI, DeviceID: id.DeviceID, SigningSPKI: id.SigningSPKI,
+		EncryptionSPKI: id.EncryptionSPKI, ManifestCOSE: manifest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := testkit.BuildControl(id, protocol.OpRegister, reg, h.info, h.nowSec(), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, code := h.post(blob); code != http.StatusOK {
+		t.Fatalf("first submission: HTTP %d", code)
+	}
+	// The owner deletes the account; a captured copy must not bring it back.
+	if st, _ := h.Do(id, protocol.OpAccountDelete, nil); st != protocol.StatusOK {
+		t.Fatalf("delete: %s", protocol.StatusName(st))
+	}
+	if _, code := h.post(blob); code != http.StatusBadRequest {
+		t.Fatalf("replayed submission: HTTP %d, want 400", code)
+	}
+}

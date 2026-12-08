@@ -213,12 +213,47 @@ func (f *frameWriter) Header() http.Header         { return f.h }
 func (f *frameWriter) WriteHeader(code int)        { f.status = code }
 func (f *frameWriter) Write(p []byte) (int, error) { return f.buf.Write(p) }
 
+// Stream limits: sockets per client address, and how long a socket may stay
+// open without subscribing (an unsubscribed socket is only a request channel).
+const (
+	streamMaxPerIP   = 32
+	streamIdleBefore = 60 * time.Second
+)
+
+var (
+	streamMu    sync.Mutex
+	streamCount = map[string]int{}
+)
+
+func streamAcquire(ip string) bool {
+	streamMu.Lock()
+	defer streamMu.Unlock()
+	if streamCount[ip] >= streamMaxPerIP {
+		return false
+	}
+	streamCount[ip]++
+	return true
+}
+
+func streamRelease(ip string) {
+	streamMu.Lock()
+	defer streamMu.Unlock()
+	if streamCount[ip]--; streamCount[ip] <= 0 {
+		delete(streamCount, ip)
+	}
+}
+
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	ip := s.ipOf(r)
 	if !s.limiter.allow(ip, s.cfg.Clock.Now()) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
 	}
+	if !streamAcquire(ip) {
+		http.Error(w, "too many streams", http.StatusTooManyRequests)
+		return
+	}
+	defer streamRelease(ip)
 	// Origin checks protect ambient credentials; there are none here, since
 	// every frame is a self-authenticating envelope.
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -253,7 +288,13 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	pushing := false
 	for {
-		typ, frame, err := ws.Read(ctx)
+		rctx, rcancel := ctx, context.CancelFunc(func() {})
+		if !c.start {
+			// Until it subscribes, a socket must keep proving it is in use.
+			rctx, rcancel = context.WithTimeout(ctx, streamIdleBefore)
+		}
+		typ, frame, err := ws.Read(rctx)
+		rcancel()
 		if err != nil {
 			return
 		}
