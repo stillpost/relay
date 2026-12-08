@@ -488,7 +488,7 @@ func (s *SQLiteStore) Seen(key []byte, window time.Duration, now time.Time) bool
 }
 
 // ---------------------------------------------------------------------------
-// Device pairing (§18.3)
+// Device pairing (§17.1)
 // ---------------------------------------------------------------------------
 
 func (s *SQLiteStore) PairingPut(p *Pairing) error {
@@ -543,7 +543,7 @@ func (s *SQLiteStore) PairingSweep(now time.Time) (int, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Push subscriptions (§15.7)
+// Push subscriptions (§20)
 // ---------------------------------------------------------------------------
 
 func (s *SQLiteStore) PushPut(accountID, deviceID []byte, endpoint string) error {

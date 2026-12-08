@@ -51,7 +51,7 @@ type Device struct {
 	Status         DeviceStatus
 	AddedAt        time.Time
 	// ManifestCOSE is this device's own account-root-signed manifest
-	// (§10.4), published in LOOKUP entries so senders verify each device
+	// (§17.1), published in LOOKUP entries so senders verify each device
 	// individually.
 	ManifestCOSE []byte
 }
@@ -110,7 +110,7 @@ type Transfer struct {
 // Complete reports whether every chunk has been stored.
 func (t *Transfer) Complete() bool { return t.Received == t.ChunkCount }
 
-// Pairing is one live device-provisioning beacon (§18.3): opaque,
+// Pairing is one live device-provisioning beacon (§17.1): opaque,
 // client-sealed blobs keyed by SHA-256 of an out-of-band pairing secret.
 // The relay stores bytes it cannot open and forgets them at expiry.
 type Pairing struct {
@@ -143,7 +143,7 @@ type Store interface {
 	SetProfile(accountID, profileCOSE []byte, seq uint64, avatar []byte, keepAvatar bool) error
 	SetDeviceStatus(accountID, deviceID []byte, st DeviceStatus) error
 
-	// Device pairing (§18.3): short-lived opaque blobs keyed by a hash of
+	// Device pairing (§17.1): short-lived opaque blobs keyed by a hash of
 	// the out-of-band pairing secret. The store never sees the secret.
 	PairingPut(p *Pairing) error
 	Pairing(key []byte, now time.Time) (*Pairing, error)
@@ -153,7 +153,7 @@ type Store interface {
 	PairingSetResponse(key, blob []byte, accountID []byte, now time.Time) error
 	PairingSweep(now time.Time) (int, error)
 
-	// Push subscriptions (§15.7): one live endpoint per device.
+	// Push subscriptions (§20): one live endpoint per device.
 	PushPut(accountID, deviceID []byte, endpoint string) error
 	PushDelete(accountID, deviceID []byte) error
 	PushForDevice(accountID, deviceID []byte) (string, bool, error)
@@ -385,7 +385,7 @@ func (s *MemStore) SetDeviceStatus(accountID, deviceID []byte, st DeviceStatus) 
 }
 
 // ---------------------------------------------------------------------------
-// Device pairing (§18.3)
+// Device pairing (§17.1)
 // ---------------------------------------------------------------------------
 
 func (s *MemStore) PairingPut(p *Pairing) error {
@@ -443,7 +443,7 @@ func (s *MemStore) PairingSweep(now time.Time) (int, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Push subscriptions (§15.7)
+// Push subscriptions (§20)
 // ---------------------------------------------------------------------------
 
 func (s *MemStore) PushPut(accountID, deviceID []byte, endpoint string) error {

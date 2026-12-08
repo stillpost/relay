@@ -14,9 +14,16 @@ import (
 	"errors"
 	"fmt"
 
+	"bytes"
+	"time"
+
 	"stillpost/server/internal/attachment"
 	"stillpost/server/internal/cbor"
 	"stillpost/server/internal/cms"
+	"stillpost/server/internal/cose"
+	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/protocol"
+	"stillpost/server/internal/serverkeys"
 )
 
 type AttachmentCase struct {
@@ -54,9 +61,12 @@ type CallVector struct {
 }
 
 type Extras struct {
-	Attachment *AttachmentVector `json:"attachment,omitempty"`
-	KEK        *KEKVector        `json:"kek_cms,omitempty"`
-	CallSignal *CallVector       `json:"call_signal,omitempty"`
+	Attachment     *AttachmentVector  `json:"attachment,omitempty"`
+	KEK            *KEKVector         `json:"kek_cms,omitempty"`
+	CallSignal     *CallVector        `json:"call_signal,omitempty"`
+	Descriptor     *DescriptorVector  `json:"descriptor,omitempty"`
+	ControlFraming *ControlVector     `json:"control_framing,omitempty"`
+	HandleProbe    *HandleProbeVector `json:"handle_probe,omitempty"`
 }
 
 // The plaintext of attachment vectors is a rule, not data, so a vector
@@ -298,7 +308,7 @@ func verifyCall(v *CallVector) error {
 	return nil
 }
 
-func generateExtras() (Extras, error) {
+func generateExtras(p Party, k *keys) (Extras, error) {
 	var x Extras
 	var err error
 	if x.Attachment, err = genAttachment(); err != nil {
@@ -307,7 +317,16 @@ func generateExtras() (Extras, error) {
 	if x.KEK, err = genKEK(); err != nil {
 		return x, err
 	}
-	x.CallSignal, err = genCall()
+	if x.CallSignal, err = genCall(); err != nil {
+		return x, err
+	}
+	if x.Descriptor, err = genDescriptor(p, k); err != nil {
+		return x, err
+	}
+	if x.ControlFraming, err = genControlFraming(p); err != nil {
+		return x, err
+	}
+	x.HandleProbe, err = genHandleProbe(p)
 	return x, err
 }
 
@@ -318,5 +337,173 @@ func verifyExtras(x Extras) error {
 	if err := verifyKEK(x.KEK); err != nil {
 		return err
 	}
-	return verifyCall(x.CallSignal)
+	if err := verifyCall(x.CallSignal); err != nil {
+		return err
+	}
+	if err := verifyDescriptor(x.Descriptor); err != nil {
+		return err
+	}
+	if err := verifyControlFraming(x.ControlFraming); err != nil {
+		return err
+	}
+	return verifyHandleProbe(x.HandleProbe)
+}
+
+// ---------------------------------------------------------------------------
+// Descriptor, control-framing, and handle-probe vectors (Appendix C).
+// ---------------------------------------------------------------------------
+
+// DescriptorVector carries a root-signed relay descriptor COSE (§7.3) built
+// from the fixture party's root key, for both implementations to verify.
+type DescriptorVector struct {
+	DescriptorCOSE string `json:"descriptor_cose"`
+	ServerID       string `json:"server_id"`
+	BaseURL        string `json:"base_url"`
+}
+
+// ControlVector carries the control wrapper around a REGISTER request body
+// (Appendix C.1, C.2), byte-identical across implementations.
+type ControlVector struct {
+	RegisterRequest string `json:"register_request"`
+	Op              uint64 `json:"op"`
+}
+
+// HandleProbeVector carries a HANDLE_CHECK request body (§8.2).
+type HandleProbeVector struct {
+	Request string `json:"request"`
+	Handle  string `json:"handle"`
+}
+
+const fixtureBaseURL = "https://relay.example.test"
+
+func genDescriptor(p Party, k *keys) (*DescriptorVector, error) {
+	rootSPKI, _ := hex.DecodeString(p.RootSPKI)
+	serverID := cryptox.ServerID(rootSPKI)
+	signSPKI, _ := hex.DecodeString(p.SigningSPKI)
+	encSPKI, _ := hex.DecodeString(p.EncryptionSPKI)
+	payload, err := protocol.EncodeDescriptor(&protocol.Descriptor{
+		ProtocolVersion: 1, ServerID: serverID, RootSPKI: rootSPKI,
+		ServiceSigningSPKI: signSPKI, ServiceEncryptionSPKI: encSPKI,
+		Sequence: 1, IssuedAt: fixtureCreated, ExpiresAt: fixtureCreated + 7*86400,
+		BaseURL: fixtureBaseURL, Extensions: []uint64{},
+	})
+	if err != nil {
+		return nil, err
+	}
+	kid := cryptox.Fingerprint(rootSPKI)
+	cose, err := cose.Sign(k.root, kid, payload, []byte(cryptox.ExternalAAD), cryptox.ContentType)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := serverkeys.VerifyDescriptorSelf(cose, time.Unix(fixtureCreated+60, 0)); err != nil {
+		return nil, err
+	}
+	return &DescriptorVector{DescriptorCOSE: hex.EncodeToString(cose), ServerID: hex.EncodeToString(serverID), BaseURL: fixtureBaseURL}, nil
+}
+
+func verifyDescriptor(v *DescriptorVector) error {
+	if v == nil {
+		return errors.New("descriptor vector missing")
+	}
+	h := func(s string) []byte { b, _ := hex.DecodeString(s); return b }
+	d, err := serverkeys.VerifyDescriptorSelf(h(v.DescriptorCOSE), time.Unix(fixtureCreated+60, 0))
+	if err != nil {
+		return err
+	}
+	if d.BaseURL != v.BaseURL || !bytes.Equal(d.ServerID, h(v.ServerID)) {
+		return errors.New("descriptor: fields do not match the vector")
+	}
+	return nil
+}
+
+func genControlFraming(p Party) (*ControlVector, error) {
+	rootSPKI, _ := hex.DecodeString(p.RootSPKI)
+	signSPKI, _ := hex.DecodeString(p.SigningSPKI)
+	encSPKI, _ := hex.DecodeString(p.EncryptionSPKI)
+	devID := bytes.Repeat([]byte{0xA5}, 16)
+	mf, err := protocol.EncodeManifest(&protocol.Manifest{
+		ProtocolVersion: 1, AccountID: []byte{}, DeviceID: devID,
+		SigningFingerprint: cryptox.Fingerprint(signSPKI), EncryptionFingerprint: cryptox.Fingerprint(encSPKI),
+		CreatedAt: fixtureCreated, Epoch: 1, Status: protocol.DeviceStatusActive,
+		ValidFrom: fixtureCreated, ValidUntil: fixtureCreated + 7*86400,
+	})
+	if err != nil {
+		return nil, err
+	}
+	body, err := protocol.EncodeRegister(&protocol.RegisterRequest{
+		Username: "fixture", RootSPKI: rootSPKI, DeviceID: devID,
+		SigningSPKI: signSPKI, EncryptionSPKI: encSPKI, ManifestCOSE: mf,
+	})
+	if err != nil {
+		return nil, err
+	}
+	wire, err := protocol.EncodeControl(protocol.OpRegister, body)
+	if err != nil {
+		return nil, err
+	}
+	op, b, err := protocol.ParseControl(wire)
+	if err != nil || op != protocol.OpRegister {
+		return nil, fmt.Errorf("control: parse failed: %v", err)
+	}
+	if b == nil {
+		return nil, errors.New("control: body missing")
+	}
+	return &ControlVector{RegisterRequest: hex.EncodeToString(wire), Op: protocol.OpRegister}, nil
+}
+
+func verifyControlFraming(v *ControlVector) error {
+	if v == nil {
+		return errors.New("control-framing vector missing")
+	}
+	h := func(s string) []byte { b, _ := hex.DecodeString(s); return b }
+	op, _, err := protocol.ParseControl(h(v.RegisterRequest))
+	if err != nil {
+		return err
+	}
+	if op != v.Op || op != protocol.OpRegister {
+		return errors.New("control: op code mismatch")
+	}
+	return nil
+}
+
+func genHandleProbe(p Party) (*HandleProbeVector, error) {
+	encSPKI, _ := hex.DecodeString(p.EncryptionSPKI)
+	body, err := protocol.EncodeHandleCheck(encSPKI, "fixture-handle")
+	if err != nil {
+		return nil, err
+	}
+	wire, err := protocol.EncodeControl(protocol.OpHandleCheck, body)
+	if err != nil {
+		return nil, err
+	}
+	if op, hb, err := protocol.ParseControl(wire); err != nil {
+		return nil, err
+	} else if op != protocol.OpHandleCheck {
+		return nil, errors.New("handle probe: wrong op code")
+	} else if spki, handle, err := protocol.ParseHandleCheck(hb); err != nil || handle != "fixture-handle" || !bytes.Equal(spki, encSPKI) {
+		return nil, fmt.Errorf("handle probe: parse failed: %v", err)
+	}
+	return &HandleProbeVector{Request: hex.EncodeToString(wire), Handle: "fixture-handle"}, nil
+}
+
+func verifyHandleProbe(v *HandleProbeVector) error {
+	if v == nil {
+		return errors.New("handle-probe vector missing")
+	}
+	h := func(s string) []byte { b, _ := hex.DecodeString(s); return b }
+	op, hb, err := protocol.ParseControl(h(v.Request))
+	if err != nil {
+		return err
+	}
+	if op != protocol.OpHandleCheck {
+		return errors.New("handle probe: wrong op code")
+	}
+	spki, handle, err := protocol.ParseHandleCheck(hb)
+	if err != nil {
+		return err
+	}
+	if handle != v.Handle || len(spki) == 0 {
+		return errors.New("handle probe: fields do not match the vector")
+	}
+	return nil
 }

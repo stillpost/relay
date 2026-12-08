@@ -47,7 +47,7 @@ func main() {
 		plaintext    = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
 		storeKind    = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
 		turnOn       = flag.Bool("turn", true, "run the STUN/TURN service for calls on the same port over UDP")
-		pushOn       = flag.Bool("push", true, "accept web-push wake-up subscriptions and ping devices with queued mail (§15.7)")
+		pushOn       = flag.Bool("push", true, "accept web-push wake-up subscriptions and ping devices with queued mail (§20)")
 		pushSubj     = flag.String("push-subject", "", "VAPID contact for push (mailto:..., default: postmaster@<-rp-id>)")
 		quota        = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
 		maxTTL       = flag.Duration("transfer-max-ttl", 168*time.Hour, "cap on requested attachment retention; the spec allows the 7-day queue window (168h)")
@@ -101,7 +101,7 @@ func main() {
 	}
 
 	now := time.Now()
-	// Web push is content-free wake-ups (§15.7). The VAPID key lives beside
+	// Web push is content-free wake-ups (§20). The VAPID key lives beside
 	// the relay state so a restart keeps the same push identity.
 	var push *webpush.Sender
 	vapidPublic := ""

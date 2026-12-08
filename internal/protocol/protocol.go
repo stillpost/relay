@@ -40,14 +40,14 @@
 //	HANDLE_CHECK body: {0: encryption SPKI (required when unregistered),
 //	                    1: wanted handle}
 //	HANDLE_CHECK response: empty map (handle free)
-//	PUSH_REGISTER body (§15.7): {0: push subscription JSON} (absent = remove)
-//	PAIRING_OPEN body (§18.3): {0: beacon key, 1: sealed beacon blob}
+//	PUSH_REGISTER body (§20): {0: push subscription JSON} (absent = remove)
+//	PAIRING_OPEN body (§17.1): {0: beacon key, 1: sealed beacon blob}
 //	PAIRING_READ body: {0: encryption SPKI? (unregistered), 1: beacon key}
 //	PAIRING_READ response: {0: beacon?, 1: request?, 2: response?}
 //	PAIRING_WRITE body: {0: encryption SPKI, 1: beacon key, 2: sealed
 //	                     request blob}
 //	PAIRING_RESPOND body: {0: beacon key, 1: sealed response blob}
-//	DEVICE_ADD body (§10.4): {0: manifest COSE, 1: signing SPKI,
+//	DEVICE_ADD body (§5.7): {0: manifest COSE, 1: signing SPKI,
 //	                         2: encryption SPKI, 3: prekey COSE array?}
 //	PEER message payload (inside recipient-encrypted CMS):
 //	              {0: conversation id, 1: content type, 2: created,
@@ -65,7 +65,7 @@
 //	                 2: root SPKI, 3: service signing SPKI, 4: service
 //	                 encryption SPKI, 5: sequence, 6: issued, 7: expires,
 //	                 8: base URL, 9: extension id array, 10: profile
-//	                 policy?, 11: VAPID public key? (§15.7)}
+//	                 policy?, 11: VAPID public key? (§20)}
 package protocol
 
 import (
@@ -92,12 +92,12 @@ const (
 	OpTransferPut    uint64 = 12 // attachment chunk upload (§14.5)
 	OpTransferGet    uint64 = 13 // attachment chunk download
 	OpICEServers     uint64 = 14 // STUN/TURN for calls (§16.7)
-	OpPushRegister   uint64 = 15 // web-push subscription for this device (§15.7)
-	OpPairingOpen    uint64 = 16 // publish a pairing beacon (§18.3)
-	OpPairingRead    uint64 = 17 // read a beacon and any pending blobs (§18.3)
-	OpPairingWrite   uint64 = 18 // deposit a pairing request blob (§18.3)
-	OpDeviceAdd      uint64 = 19 // root-signed device add/revoke (§10.4)
-	OpPairingRespond uint64 = 20 // deposit a pairing response blob (§18.3)
+	OpPushRegister   uint64 = 15 // web-push subscription for this device (§20)
+	OpPairingOpen    uint64 = 16 // publish a pairing beacon (§17.1)
+	OpPairingRead    uint64 = 17 // read a beacon and any pending blobs (§17.1)
+	OpPairingWrite   uint64 = 18 // deposit a pairing request blob (§17.1)
+	OpDeviceAdd      uint64 = 19 // root-signed device add/revoke (§5.7)
+	OpPairingRespond uint64 = 20 // deposit a pairing response blob (§17.1)
 	OpAccountDelete  uint64 = 21 // authenticated: erase the account from this relay
 
 	// ExtensionBase is the first operation code available to registered
@@ -159,7 +159,7 @@ const (
 	StatusTransferIncomplete   uint64 = 24
 	StatusTransferQuota        uint64 = 25
 	StatusTransferNotFound     uint64 = 26
-	StatusPairingNotFound      uint64 = 27 // no live pairing beacon for this key (§18.3)
+	StatusPairingNotFound      uint64 = 27 // no live pairing beacon for this key (§17.1)
 )
 
 // StatusName maps a status to its specification name.
@@ -952,7 +952,7 @@ func ParseHandleCheck(m *cbor.Map) (encryptionSPKI []byte, wantedHandle string, 
 func EncodeHandleCheckResponse() (*cbor.Map, error) { return cbor.NewMap(), nil }
 
 // ---------------------------------------------------------------------------
-// Push notifications (operation 15, §15.7)
+// Push notifications (operation 15, §20)
 // ---------------------------------------------------------------------------
 
 // PairingMaxBlob bounds every pairing blob. The sealed documents carry
@@ -981,7 +981,7 @@ func ParsePushRegister(m *cbor.Map) ([]byte, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Device pairing (operations 16-18, 20, §18.3)
+// Device pairing (operations 16-18, 20, §17.1)
 // ---------------------------------------------------------------------------
 
 // Every pairing blob is opaque to the relay: clients seal them under a
@@ -1159,7 +1159,7 @@ func ParsePairingRespond(m *cbor.Map) (beaconKey, responseBlob []byte, err error
 }
 
 // ---------------------------------------------------------------------------
-// Device add (operation 19, §10.4)
+// Device add (operation 19, §17.1)
 // ---------------------------------------------------------------------------
 
 // DeviceAddRequest carries a root-signed manifest binding one device, the
@@ -1462,7 +1462,7 @@ type Descriptor struct {
 	Extensions            []uint64
 	Profile               *ProfilePolicy // label 10; nil = DefaultProfilePolicy
 	// VAPID public key (label 11, base64url of the 65-byte uncompressed
-	// P-256 point) when this relay sends web-push wake-ups (§15.7); empty
+	// P-256 point) when this relay sends web-push wake-ups (§20); empty
 	// when it offers none. Older clients ignore the label.
 	VAPIDPublicKey string
 	// Capabilities (label 12): optional relay services, as uint64 codes.

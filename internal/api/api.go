@@ -110,10 +110,10 @@ type Config struct {
 	SendMax int // peer envelopes per device per window
 	CtlMax  int // expensive control ops per device per window
 
-	// Push sends content-free web-push wake-ups (§15.7). Nil disables
+	// Push sends content-free web-push wake-ups (§20). Nil disables
 	// PUSH_REGISTER and leaves queued mail silent.
 	Push PushSender
-	// PairingTTL is how long a provisioning beacon lives (§18.3).
+	// PairingTTL is how long a provisioning beacon lives (§17.1).
 	PairingTTL time.Duration
 }
 
@@ -680,7 +680,7 @@ func (s *Server) handleHandleCheck(body *cbor.Map) (uint64, *cbor.Map) {
 }
 
 // ---------------------------------------------------------------------------
-// Push subscriptions (§15.7)
+// Push subscriptions (§20)
 // ---------------------------------------------------------------------------
 
 // handlePushRegister stores or removes one device's browser push
@@ -751,7 +751,7 @@ func (s *Server) notifyPush(accountID, deviceID []byte, urgency, collapse string
 }
 
 // ---------------------------------------------------------------------------
-// Device pairing (§18.3)
+// Device pairing (§17.1)
 // ---------------------------------------------------------------------------
 
 // handlePairingOpen publishes a beacon the new device will find by its
@@ -878,7 +878,7 @@ func (s *Server) handleUnregisteredPairingWrite(w http.ResponseWriter, req *requ
 }
 
 // handleUnregisteredDeviceAdd registers an additional device for an
-// existing account (§10.4). The new device proves the account root's
+// existing account (§17.1). The new device proves the account root's
 // consent with a root-signed manifest at epoch+1 and proves possession of
 // its own fresh signing key with the outer envelope signature. No private
 // key crosses the wire.
@@ -1378,7 +1378,7 @@ func (s *Server) queueLocal(pEnv *envelope.Envelope, blob []byte, now time.Time)
 		return &protocol.SendResult{MessageID: pEnv.MessageID, Status: protocol.StatusInternalError}
 	}
 	s.hub.wake(acct.ID, rdev.DeviceID) // immediate delivery when online (§15.1)
-	// A content-free push nudges offline devices (§15.7). It must never run
+	// A content-free push nudges offline devices (§20). It must never run
 	// on the request path: the sender's queue acknowledgement cannot wait on
 	// a third-party push service.
 	if pEnv.Class == envelope.ClassCallSignal {
@@ -1426,7 +1426,7 @@ func (s *Server) fetchItems(items []*store.QueueItem) []*protocol.FetchItem {
 				if dev, err := s.st.Device(acct.ID, env.SenderDeviceID); err == nil {
 					fi.SenderUser = acct.Username
 					fi.SenderRoot = acct.RootSPKI
-					// The sender device's own root-signed manifest (§10.4): the
+					// The sender device's own root-signed manifest (§5.7): the
 					// account-level manifest advances every time a device is
 					// added, and verifying senders against it would reject
 					// every letter from every other device of the account.

@@ -47,7 +47,7 @@ type persistedKeys struct {
 // Load loads the server keys from dataDir, creating and persisting them on
 // first start. The root key is generated locally and never leaves the
 // deployment; production should move it offline per §9.3 of the product
-// plan. vapidPublicKey (base64url, §15.7) is advertised in the descriptor
+// plan. vapidPublicKey (base64url, §20) is advertised in the descriptor
 // when non-empty so clients can subscribe to this relay's wake-up pings.
 func Load(dataDir, baseURL string, lifetime time.Duration, now time.Time, vapidPublicKey string, capabilities []uint64) (*Keys, error) {
 	path := filepath.Join(dataDir, "keys.json")

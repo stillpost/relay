@@ -1,5 +1,5 @@
 // Package webpush sends content-free wake-up pings to browser push
-// subscriptions (specification §15.7).
+// subscriptions (specification §20).
 //
 // Deliberately minimal: Stillpost pushes carry NO payload. The browser
 // wakes the service worker, which tells the user new mail waits on a relay

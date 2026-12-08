@@ -277,7 +277,7 @@ func Generate() (*File, error) {
 		return nil, err
 	}
 
-	extras, err := generateExtras()
+	extras, err := generateExtras(a, ak)
 	if err != nil {
 		return nil, err
 	}

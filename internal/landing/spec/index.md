@@ -4,7 +4,7 @@ source of truth. Rendered copies live here; the repository is normative.
 
 | Version | Identifier | Codename | Status | Document |
 |---|---|---|---|---|
-| 1.0 | `SPT/1` | Amanita | Working normative baseline | [Read the specification](/spec/v1/) |
+| 1.0 | `SPT/1` | Amanita | Frozen 1.0 | [Read the specification](/spec/v1/) |
 
 Versions carry a codename in the A–Z series of mushroom genera; the codename
 is a lane label, never a wire value — the descriptor and endpoints speak in

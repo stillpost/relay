@@ -161,6 +161,7 @@
 <li><a href="#156-queue-limits">15.6 Queue limits</a></li>
 <li><a href="#157-client-outbox">15.7 Client outbox</a></li>
 <li><a href="#158-read-receipts">15.8 Read receipts</a></li>
+<li><a href="#159-device-mirror">15.9 Device mirror</a></li>
 </ul>
 </li>
 <li><a href="#16-one-to-one-calls-and-media-encryption">16. One-to-one calls and media encryption</a>
@@ -186,11 +187,11 @@
 </li>
 <li><a href="#18-backup-and-recovery">18. Backup and recovery</a>
 <ul>
-<li><a href="#181-server-exclusion">18.1 Server exclusion</a></li>
-<li><a href="#182-encrypted-backup-contents">18.2 Encrypted backup contents</a></li>
-<li><a href="#183-recovery-secret">18.3 Recovery secret</a></li>
-<li><a href="#184-device-to-device-migration">18.4 Device-to-device migration</a></li>
-<li><a href="#185-irrecoverable-loss">18.5 Irrecoverable loss</a></li>
+<li><a href="#181-server-exclusion-spt11">18.1 Server exclusion (SPT/1.1)</a></li>
+<li><a href="#182-encrypted-backup-contents-spt11">18.2 Encrypted backup contents (SPT/1.1)</a></li>
+<li><a href="#183-recovery-secret-spt11">18.3 Recovery secret (SPT/1.1)</a></li>
+<li><a href="#184-device-to-device-migration-spt11">18.4 Device-to-device migration (SPT/1.1)</a></li>
+<li><a href="#185-irrecoverable-loss-spt11">18.5 Irrecoverable loss (SPT/1.1)</a></li>
 </ul>
 </li>
 <li><a href="#19-relay-addressing-multi-relay-accounts-and-migration">19. Relay addressing, multi-relay accounts, and migration</a>
@@ -240,7 +241,7 @@
 <li><a href="#informative-references">Informative references</a></li>
 </ul>
 </li>
-<li><a href="#29-implementation-notes-and-unresolved-profile-details">29. Implementation notes and unresolved profile details</a></li>
+<li><a href="#29-frozen-profile-decisions">29. Frozen profile decisions</a></li>
 <li><a href="#30-extension-framework">30. Extension framework</a>
 <ul>
 <li><a href="#301-scopes">30.1 Scopes</a></li>
@@ -277,6 +278,17 @@
 </li>
 <li><a href="#appendix-a--security-properties-at-a-glance">Appendix A — Security properties at a glance</a></li>
 <li><a href="#appendix-b--mandatory-implementation-invariants">Appendix B — Mandatory implementation invariants</a></li>
+<li><a href="#appendix-c--normative-registries-frozen">Appendix C — Normative registries (frozen)</a>
+<ul>
+<li><a href="#c1-control-framing">C.1 Control framing</a></li>
+<li><a href="#c2-operation-registry">C.2 Operation registry</a></li>
+<li><a href="#c3-status-code-registry">C.3 Status code registry</a></li>
+<li><a href="#c4-peer-message-registry">C.4 Peer-message registry</a></li>
+<li><a href="#c5-peer-message-labels">C.5 Peer-message labels</a></li>
+<li><a href="#c6-descriptor-labels">C.6 Descriptor labels</a></li>
+<li><a href="#c7-registration-and-pairing-schema-cross-reference">C.7 Registration and pairing schema cross-reference</a></li>
+</ul>
+</li>
 </ul>
 </div></nav>
 <main>
@@ -285,8 +297,16 @@
 <strong>Protocol identifier:</strong> <code>SPT/1</code><br />
 <strong>Specification series:</strong> <code>SPT-001</code> through <code>SPT-018</code><br />
 <strong>Version:</strong> 1.0<br />
-<strong>Status:</strong> Working normative baseline<br />
-<strong>Date:</strong> 30 November 2026</p>
+<strong>Status:</strong> Frozen 1.0<br />
+<strong>Date:</strong> 8 December 2026</p>
+<p>This document is the frozen SPT/1 specification. Its wire content — operation
+codes and body schemas, status codes, peer-message labels and content types,
+descriptor labels, and the values in §24 — is frozen. Later SPT/1 revisions
+are restricted to errata that do not change how any released value is parsed
+(§30.4). Additive capabilities, including backup and recovery (§18), device
+revocation (§17.2), and the extension framework of §30, are the SPT/1.1
+continuation module. The authoritative normative registries live in
+Appendix C.</p>
 <hr />
 <h2 id="abstract">Abstract</h2>
 <p>Stillpost Protocol 1 (<code>SPT/1</code>) defines an interoperable, end-to-end encrypted messaging protocol for Stillpost clients and compatible servers. It specifies account and device identity, registration and handle allocation, public-key certificates, signed and encrypted application envelopes, peer messaging, prekeys, attachments, offline delivery, one-to-one call signalling and media protection, device revocation, backup and recovery, server discovery, migration, extensions, privacy, and conformance. Cross-relay federation is reserved for registered extensions (§30.3): relays do not relay peer content for each other in this profile.</p>
@@ -455,7 +475,7 @@
 </table>
 <h3 id="31-cryptographic-implementation-requirements">3.1 Cryptographic implementation requirements</h3>
 <ul>
-<li>Implementations MUST use vetted cryptographic libraries and MUST NOT implement ML-KEM, ML-DSA, AES-GCM, AES key wrap, HKDF, CMS, or COSE primitives from scratch.</li>
+<li>Implementations MUST use vetted cryptographic libraries and MUST NOT implement ML-KEM, ML-DSA, AES-GCM, AES key wrap, HKDF, CMS, COSE, DER, or CBOR primitives from scratch. The same principle applies to every layer that binds untrusted bytes to semantic values: these parsers are the protocol's highest-risk attack surface, implementations MUST build them defensively, and they SHOULD be fuzz-tested and differentially tested against the reference implementations.</li>
 <li>Implementations MUST use the standardized ML-KEM and ML-DSA versions. Pre-standardisation Kyber and Dilithium encodings are not compatible and MUST NOT be accepted as <code>SPT/1</code> keys.</li>
 <li>Implementations MUST track relevant NIST errata and IETF updates. An erratum does not authorise an implementation to change the <code>SPT/1</code> wire format unilaterally.</li>
 <li>Secret-dependent operations MUST use constant-time implementations where the algorithm and platform permit.</li>
@@ -927,7 +947,7 @@ device keys or replace the account root.</p>
 <li>Optional reply/reference metadata.</li>
 <li>Optional client-local sequence metadata.</li>
 </ul>
-<p>The decrypted payload MUST be deterministic CBOR and MUST be validated against the schema for the message content type.</p>
+<p>The decrypted payload MUST be deterministic CBOR and MUST be validated against the schema for the message content type. Appendix C.4 and C.5 freeze the content-type and label registries. The identity labels 7–11 of C.5 bind the inner payload to the outer envelope: a receiver MUST verify every identity label that is present and MUST reject the message when a present label contradicts the envelope it arrived in. Frozen SPT/1 senders SHOULD always populate labels 7–11; receivers still accept their absence until SPT/1.1, which makes them mandatory for senders.</p>
 <h3 id="122-send-operation">12.2 Send operation</h3>
 <ol>
 <li>Sender obtains and validates the recipient's current contact bundle.</li>
@@ -979,6 +999,7 @@ device keys or replace the account root.</p>
 <p>The server marks a prekey as reserved when it issues it to a sender. A valid recipient acknowledgement or a defined reservation timeout moves the record to its terminal state. The recipient deletes the private prekey after successful decryption and durable storage. Implementations MUST handle crashes so that a consumed private prekey is not accidentally reused for a second independent message.</p>
 <h3 id="133-exhaustion">13.3 Exhaustion</h3>
 <p>The sender MUST fail closed when the pool is exhausted. The client should prompt the recipient to come online or replenish prekeys. The protocol does not permit an invisible static-key downgrade.</p>
+<p>Exhaustion is bounded, deliberate behaviour: because lookup is itself rate-capped per target account (§24), an attacker cannot amplify pool exhaustion into unbounded prekey consumption beyond what a popular account legitimately attracts. A last-resort prekey mode — in which a device seals a final message under a reusable prekey so delivery never fails — is reserved for SPT/1.1; until then, undeliverable letters stay queued with the sender.</p>
 <h3 id="134-security-properties-and-limitations">13.4 Security properties and limitations</h3>
 <p>One-time KEM prekeys reduce the value of later compromise of a device's long-term encryption key for messages whose one-time private prekeys were securely deleted. This is not a full continuous ratchet and does not provide full post-compromise security. It does not protect messages if the relevant prekey private material is captured before deletion, included in a compromised backup, or exposed by endpoint compromise. A future protocol version may add a reviewed ratchet mechanism.</p>
 <h2 id="14-attachments-and-file-transfer">14. Attachments and file transfer</h2>
@@ -1083,6 +1104,8 @@ device keys or replace the account root.</p>
 <p>A client MUST keep an outgoing letter until the relay accepts it. Transient failures (relay unreachable, <code>PREKEYS_EXHAUSTED</code>, <code>QUEUE_FULL</code>, <code>RATE_LIMITED</code>) are retried automatically with increasing delays, until the letter's expiry. Failures that indicate a trust problem (<code>UNTRUSTED_CONTACT</code>, signature or identity mismatches) MUST NOT be retried automatically; they need the user's attention.</p>
 <h3 id="158-read-receipts">15.8 Read receipts</h3>
 <p>Read receipts are distinct from delivery acknowledgements. They are OPTIONAL and disabled by default. A read receipt MUST be a separate signed and encrypted peer control message. The client MUST NOT infer or leak read state merely because a delivery acknowledgement was issued.</p>
+<h3 id="159-device-mirror">15.9 Device mirror</h3>
+<p>An account's devices share conversation state through device-mirror messages: peer envelopes of content type 5 (Appendix C.4) addressed to the account's other devices only, never to a contact. A mirror carries content and facts (message, edit, retract, reaction, read state, attachment references), not outbox bookkeeping, and is never retried: the next mirror supersedes it. Its lifetime is 600 seconds (§24) and its body is UTF-8 JSON text — the one peer body outside the CBOR convention, frozen as shipped. Mirrors are sealed exactly like any peer message, so the relay learns only routing metadata for them.</p>
 <h2 id="16-one-to-one-calls-and-media-encryption">16. One-to-one calls and media encryption</h2>
 <h3 id="161-signalling">16.1 Signalling</h3>
 <p>Call setup and state changes use signed and encrypted <code>CALL_SIGNAL</code> SPT envelopes. The payload contains at least:</p>
@@ -1141,6 +1164,7 @@ Suite ID: 0x0005
 <li>Restoration of account-root authority from a valid encrypted backup, followed by server registration of the restored device keys.</li>
 </ul>
 <p>The new device certificate and updated manifest are created and signed with account-root authority. The server stores public material only.</p>
+<p>The device-to-device channel of this profile is the pairing flow (operations 16–20, Appendix C.2). An existing device publishes a beacon under a random 32-octet pairing secret (SHA-256 of the key is the lookup handle); a joining device publishes its sealed request under the same secret; the existing device returns a response sealed to the joining device's KEM key and bound to the beacon signer's identity. The beacon, the request, and the response are each AES-256-GCM sealed under the pairing secret before they reach the relay, so the relay only ever stores opaque ciphertext and cannot forge or alter a pairing step. A relay that serves a blob the joining device cannot open under the secret is rejected before display.</p>
 <h3 id="172-revocation">17.2 Revocation</h3>
 <p>Revoking a device requires an account-root-signed manifest update that marks that device revoked and increments the manifest epoch. The updated manifest is published to every relay holding the account and propagated to contacts.</p>
 <p>After a valid revocation is observed:</p>
@@ -1151,12 +1175,14 @@ Suite ID: 0x0005
 <li>The server MUST NOT delete unrelated devices or rewrite the account identity.</li>
 </ul>
 <p>A device revocation cannot erase plaintext or private keys already copied by an attacker.</p>
+<p><strong>Freeze note:</strong> SPT/1.0 ships registration, manifests, and device addition but defers the revocation flows above to the SPT/1.1 continuation module, which also carries SPT/012-style backup and recovery (§18) so that a compromised device can be replaced end to end rather than merely revoked. Until then, the accepted mitigation for a compromised device is deleting the account and re-registering on trusted hardware. The manifest format and the <code>DEVICE_ADD</code> operation already carry the status field and root-signed epoch this section requires; SPT/1.1 activates them without wire changes.</p>
 <h3 id="173-device-key-rotation">17.3 Device key rotation</h3>
 <p>Device signing and encryption keys SHOULD be rotated before certificate expiry or after a suspected compromise. The old signing certificate and status must remain available for historical signature verification. Old decryption keys may need to be retained locally to decrypt historical content addressed to them; retention is a user-controlled local policy and must be protected by device storage.</p>
 <h3 id="174-account-root-rotation">17.4 Account-root rotation</h3>
 <p>Account-root rotation requires a transition statement signed by the old root and the new root, containing old and new account-root fingerprints, effective time, and transition sequence. Clients with a pinned old root MUST verify the transition and alert on unexpected changes. A server MUST NOT unilaterally rotate an account root.</p>
 <h2 id="18-backup-and-recovery">18. Backup and recovery</h2>
-<h3 id="181-server-exclusion">18.1 Server exclusion</h3>
+<p><strong>Freeze note:</strong> SPT/1.0 defers backup and recovery to the SPT/1.1 continuation module. This section defines the boundary conditions SPT/1.1 must satisfy; no SPT/1.0 operation or vector tests them, and SPT/1.0 clients MUST NOT restore from or publish any backup format defined here.</p>
+<h3 id="181-server-exclusion-spt11">18.1 Server exclusion (SPT/1.1)</h3>
 <p>A Stillpost server MUST NOT possess:</p>
 <ul>
 <li>Account-root private keys.</li>
@@ -1166,7 +1192,7 @@ Suite ID: 0x0005
 <li>The user's recovery secret.</li>
 </ul>
 <p>The server may store public keys, certificates, manifests, and encrypted message/attachment payloads under the retention rules.</p>
-<h3 id="182-encrypted-backup-contents">18.2 Encrypted backup contents</h3>
+<h3 id="182-encrypted-backup-contents-spt11">18.2 Encrypted backup contents (SPT/1.1)</h3>
 <p>A client backup MAY contain:</p>
 <ul>
 <li>Account-root private key material.</li>
@@ -1176,11 +1202,11 @@ Suite ID: 0x0005
 <li>Required version and integrity metadata.</li>
 </ul>
 <p>A backup MUST NOT contain the recovery secret in plaintext. Backup content MUST be encrypted locally before it is uploaded, exported, or transferred.</p>
-<h3 id="183-recovery-secret">18.3 Recovery secret</h3>
+<h3 id="183-recovery-secret-spt11">18.3 Recovery secret (SPT/1.1)</h3>
 <p>The recovery secret is a high-entropy secret controlled by the user. It MUST NOT be sent to the server. A backup encryption profile MUST use a reviewed password-based or key-derivation construction with parameters selected for the target platform; the precise backup KDF and serialization are fixed in SPT-012 and MUST include versioning, salt, nonce, authenticated metadata, and test vectors. A weak human-chosen password MUST NOT be represented as equivalent to a high-entropy recovery secret.</p>
-<h3 id="184-device-to-device-migration">18.4 Device-to-device migration</h3>
+<h3 id="184-device-to-device-migration-spt11">18.4 Device-to-device migration (SPT/1.1)</h3>
 <p>The preferred migration path is an authenticated encrypted connection between an existing trusted device and the new device. The account-root authority is transferred through this channel; the new device generates its own two long-term device keypairs and fresh prekeys. The server never receives the private keys during migration.</p>
-<h3 id="185-irrecoverable-loss">18.5 Irrecoverable loss</h3>
+<h3 id="185-irrecoverable-loss-spt11">18.5 Irrecoverable loss (SPT/1.1)</h3>
 <p>If all trusted devices and all valid recovery material are lost, the cryptographic account is unrecoverable. The server MUST NOT offer an administrative override that silently replaces the account root while preserving the old identity. A user may create a new account and re-verify contacts.</p>
 <h2 id="19-relay-addressing-multi-relay-accounts-and-migration">19. Relay addressing, multi-relay accounts, and migration</h2>
 <h3 id="191-relay-accounts">19.1 Relay accounts</h3>
@@ -1236,6 +1262,7 @@ Suite ID: 0x0005
 <h3 id="214-data-minimisation">21.4 Data minimisation</h3>
 <p>Servers SHOULD keep username lookup, presence, queue, and delivery metadata only as long as required for their function. Queue and unclaimed attachment payload expiry is mandatory at seven days maximum. Public-key and certificate retention follows the account/device lifecycle and historical verification requirements.</p>
 <h2 id="22-replay-protection-expiry-and-ordering">22. Replay protection, expiry, and ordering</h2>
+<p>The frozen replay acceptance window is the queue retention (§24) plus the clock skew below: a server accepts a letter whose created time lies within 604800 + 120 seconds of arrival; anything older is replay.</p>
 <h3 id="221-message-expiry">22.1 Message expiry</h3>
 <p>Every SPT envelope has <code>created_at</code> and <code>expires_at</code>. <code>expires_at</code> MUST be greater than <code>created_at</code>. Receivers reject an expired message. The maximum server queue lifetime is seven days, even when an envelope has a later expiry.</p>
 <h3 id="222-clock-skew">22.2 Clock skew</h3>
@@ -1245,6 +1272,7 @@ Suite ID: 0x0005
 <h3 id="224-ordering">22.4 Ordering</h3>
 <p>The transport may deliver messages more than once or out of order. Clients use authenticated per-sender/per-conversation ordering metadata where present but MUST NOT assume that network delivery order equals authoring order. Missing sequence numbers are not proof of message deletion.</p>
 <h2 id="23-error-model">23. Error model</h2>
+<p>Every status has a fixed numeric code (Appendix C.3). The code is wire-stable; the name is for humans and logs. Numeric codes 8 and above that this profile does not describe in a request/response body MUST still be treated as non-zero failures.</p>
 <p>The following semantic error codes are defined for <code>SPT/1</code>. Codes are never
 reused: retired codes remain reserved and MUST never be returned; operation
 code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
@@ -1393,8 +1421,98 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <td>SFrame suite</td>
 <td><code>AES_256_GCM_SHA512_128</code> (<code>0x0005</code>)</td>
 </tr>
+<tr>
+<td>Clock skew tolerance</td>
+<td>120 seconds</td>
+</tr>
+<tr>
+<td>Pairing beacon TTL</td>
+<td>600 seconds (10 minutes)</td>
+</tr>
+<tr>
+<td>Pairing beacon lookup key</td>
+<td>SHA-256 of the beacon key</td>
+</tr>
+<tr>
+<td>Queue retention</td>
+<td>604800 seconds (7 days)</td>
+</tr>
+<tr>
+<td>Replay acceptance window</td>
+<td>606000 seconds (7 days + skew)</td>
+</tr>
+<tr>
+<td>Delivery stream fetch cap</td>
+<td>100 letters per batch</td>
+</tr>
+<tr>
+<td>Prekey pool acceptance cap</td>
+<td>500 prekeys</td>
+</tr>
+<tr>
+<td>Lookup rate limit (per target account)</td>
+<td>20 per minute</td>
+</tr>
+<tr>
+<td>Per-IP rate limit (unauthenticated)</td>
+<td>240 per minute</td>
+</tr>
+<tr>
+<td>Send rate limit (per device)</td>
+<td>1200 per minute</td>
+</tr>
+<tr>
+<td>Control rate limit (per device)</td>
+<td>180 per minute</td>
+</tr>
+<tr>
+<td>Maximum control-request body</td>
+<td>16 MiB</td>
+</tr>
+<tr>
+<td>Transfer quota (reference profile)</td>
+<td>64 GiB per account</td>
+</tr>
+<tr>
+<td>Transfer retention ceiling</td>
+<td>604800 seconds (7 days)</td>
+</tr>
+<tr>
+<td>Queue acceptance caps</td>
+<td>10000 letters or 256 MiB per account</td>
+</tr>
+<tr>
+<td>Descriptor freshness</td>
+<td>10 minutes</td>
+</tr>
+<tr>
+<td>Descriptor validity</td>
+<td>7–90 days</td>
+</tr>
+<tr>
+<td>Call signalling lifetime</td>
+<td>90 seconds</td>
+</tr>
+<tr>
+<td>Device-mirror lifetime</td>
+<td>600 seconds</td>
+</tr>
+<tr>
+<td>Profile record upper bound</td>
+<td>16384 octets</td>
+</tr>
+<tr>
+<td>Profile avatar upper bound</td>
+<td>65536 octets</td>
+</tr>
+<tr>
+<td>Sticker-pack size upper bound</td>
+<td>262144 octets</td>
+</tr>
 </tbody>
 </table>
+<p>The reference profile values above are the shipped relay's defaults; an operator MAY tune quotas and rate ceilings for its deployment, but MUST NOT raise them above the frozen maxima of §29.</p>
+<p><strong>Deferred constants.</strong> The backup KDF parameter set, backup container format, and migration payload constants are SPT/1.1 (§18): they are not part of frozen SPT/1 and any implementation claiming them today is not SPT/1-conformant.</p>
 <h2 id="25-conformance-requirements">25. Conformance requirements</h2>
 <h3 id="251-client-conformance">25.1 Client conformance</h3>
 <p>A <code>SPT/1</code> client MUST:</p>
@@ -1410,8 +1528,9 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>Encrypt attachment chunks before upload.</li>
 <li>Verify each peer envelope before decryption or presentation.</li>
 <li>Support replay, expiry, duplicate, and malformed-input rejection.</li>
-<li>Make backup and recovery semantics explicit.</li>
+<li>Treat backup and recovery as SPT/1.1 scope (§18).</li>
 <li>Pass the published cross-implementation test vectors.</li>
+<li>Include descriptor (§7.3), control-framing (Appendix C.1), and handle-probe (§8.2) vectors in the published suite.</li>
 </ul>
 <h3 id="252-server-conformance">25.2 Server conformance</h3>
 <p>A <code>SPT/1</code> server MUST:</p>
@@ -1424,7 +1543,7 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>Atomically reserve one-time prekeys.</li>
 <li>Enforce seven-day queue and unclaimed-attachment expiry.</li>
 <li>Authenticate acknowledgements before deleting queued content.</li>
-<li>Enforce device status, manifest epoch, expiry, and replay rules.</li>
+<li>Enforce manifest epoch, expiry, and replay rules; device-status enforcement is SPT/1.1 (§17.2).</li>
 <li>Reject peer envelopes whose recipient relay is not themselves with <code>SERVER_MISMATCH</code> (§19.2).</li>
 <li>Avoid plaintext message, attachment, call, and secret logging.</li>
 </ul>
@@ -1449,7 +1568,7 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>SFrame <code>AES_256_GCM_SHA512_128</code> vectors based on RFC 9605 and RFC 10079.</li>
 <li>Multi-relay account tests: the same account-root registered on two relays, delivery through the relay hosting both parties, byte-for-byte queue preservation, and rejection of peer envelopes addressed to another relay (§19.2).</li>
 <li>Server migration statement verification and stale-server rejection vectors.</li>
-<li>Backup encryption, wrong-secret rejection, restore, and device re-keying vectors.</li>
+<li>Reserved for SPT/1.1: backup encryption, wrong-secret rejection, restore, and device re-keying vectors (SPT-012 is the continuation module, §18).</li>
 <li>Cross-client interoperability tests among the Rust core, the Go server, WebAssembly builds, and native client bindings.</li>
 </ol>
 <h3 id="261-required-end-to-end-acceptance-tests">26.1 Required end-to-end acceptance tests</h3>
@@ -1585,20 +1704,21 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li><a href="https://www.rfc-editor.org/rfc/rfc9054">RFC 9054 — CBOR Object Signing and Encryption (COSE): Hash Algorithms</a></li>
 <li><a href="https://www.rfc-editor.org/rfc/rfc9458">RFC 9458 — Oblivious HTTP</a></li>
 </ul>
-<h2 id="29-implementation-notes-and-unresolved-profile-details">29. Implementation notes and unresolved profile details</h2>
-<p>The following details MUST be finalised in the SPT-006 and SPT-012 module text and included in machine-readable conformance fixtures before a production <code>SPT/1</code> implementation is declared stable:</p>
+<h2 id="29-frozen-profile-decisions">29. Frozen profile decisions</h2>
+<p>The unresolved profile details this section once listed are now decided. What follows is the frozen SPT/1 profile: each decision binds the wire and is not open to reinterpretation inside SPT/1.0.x.</p>
 <ul>
-<li>The complete integer-label registry for every decrypted payload CBOR map and operation-specific schema (the outer SPT envelope labels and envelope classes are fixed in §9).</li>
-<li>Exact canonical X.509 certificate extensions and constraints for account/device/server roles.</li>
-<li>Registration rate-limiting profile for a public relay (no ceremony cost gates automated registration).</li>
-<li>The bounded clock-skew constant and replay-cache duration.</li>
-<li>The precise backup KDF, salt/nonce lengths, parameter bounds, and serialized container.</li>
-<li>Maximum SPT envelope, message, attachment, manifest, and call-signalling sizes.</li>
-<li>Prekey reservation timeout and replacement semantics following sender failure.</li>
-<li>The exact SFrame call-context and direction-label conventions, while retaining the RFC-defined SFrame suite and key schedule.</li>
-<li>Federation policy for server discovery, trust updates, and migration races.</li>
+<li><strong>Clock skew</strong> is 120 seconds; the replay acceptance window is queue retention plus skew (§24).</li>
+<li><strong>Provisioning beacons</strong> live 600 seconds; the beacon lookup key is SHA-256 of the beacon key; both the beacon and the pairing request are sealed under the pairing secret before the relay ever stores them (§17.1).</li>
+<li><strong>Control and bundle TTLs</strong> are 600 seconds; the queue retains 7 days; one-time prekeys live 14 days; transfers default to the queue TTL with a 168-hour ceiling and per-account quota of 64 GiB.</li>
+<li><strong>Delivery and limits</strong>: the stream fetch cap is 100 letters per batch; the prekey acceptance cap is 500; the queue accepts at most 10000 letters or 256 MiB per account; lookup is throttled to 20 per minute per target account and to 240 per minute per source address for unauthenticated requests; sends are 1200 per device per minute and other control operations 180 per device per minute; the control body cap is 16 MiB.</li>
+<li><strong>Rate-limit keys</strong> are, in order of trust: the connecting IP (or a trusted proxy header, only when the operator enables proxy trust), the authenticated device, and the target account. A request counts against every key it touches.</li>
+<li><strong>Descriptor freshness</strong> is 10 minutes; descriptor validity spans 7 to 90 days.</li>
+<li><strong>Device mirror</strong> (§15.9) is a peer message of content type 5 sent to the account's other devices, never to a contact; its lifetime is 600 seconds and its body is UTF-8 JSON text, not CBOR — the one body outside the Appendix C.4 CBOR convention, kept as shipped.</li>
+<li><strong>Profile records</strong> are capped at 16384 octets, avatars at 65536 octets, and sticker packs at 262144 octets.</li>
+<li><strong>Read receipts</strong> are optional to send (a client that refuses to confirm reads stays silent); typing indicators are fire-and-forget.</li>
+<li><strong>Turn quota and per-client allocation caps</strong> are relay-internal hardening, not wire-visible; relays MUST enforce them but the wire fixes nothing about their values.</li>
+<li><strong>Deferred to SPT/1.1</strong>: backup and recovery (§18, SPT-012), device revocation flows (§17.2), manifest refresh after long lapse, and a last-resort prekey (§13.3). SPT/1.0 wires already carry the fields SPT/1.1 will activate (manifest status, epoch); no further wire changes are needed for them.</li>
 </ul>
-<p>These are profile-completion tasks, not permission to invent incompatible defaults in individual client implementations. This document is a working baseline: until the frozen set above ships as module text, an implementer MUST treat the reference implementations as the authority for every item listed here and MUST NOT claim full conformance to the series on that basis. A production release MUST publish one frozen set of values and test vectors for all items above.</p>
 <h2 id="30-extension-framework">30. Extension framework</h2>
 <p><code>SPT/1</code> supports formally registered extensions in three scopes. An extension is a numbered, published specification with conformance vectors and a security note. Unregistered or private wire extensions MUST NOT be shipped by a compatible implementation; this is the mechanism that keeps the no-private-protocol-fork rule of the project itself enforceable.</p>
 <h3 id="301-scopes">30.1 Scopes</h3>
@@ -1950,7 +2070,7 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 </tr>
 <tr>
 <td>Device revocation</td>
-<td>Supported for future delivery/actions</td>
+<td>Authorised by root-signed manifests; the revocation flows are SPT/1.1 (§17.2), so 1.0 mitigates a compromised device by deleting the account and re-registering</td>
 </tr>
 <tr>
 <td>Full ratchet / post-compromise security</td>
@@ -1987,6 +2107,637 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>No protocol implementation may silently downgrade algorithms or bypass envelope protection.</li>
 <li>All compatible clients and servers must pass the same public conformance vectors.</li>
 </ol>
+<h2 id="appendix-c--normative-registries-frozen">Appendix C — Normative registries (frozen)</h2>
+<p>The tables in this appendix are the frozen SPT/1 wire registries. Every value is
+exactly what the reference implementations (Go <code>internal/protocol</code>, Rust
+<code>protocol</code>) encode and accept; where a decoder is stricter than a table entry,
+the decoder wins. Unknown labels are ignored (§1.3). Numeric codes are never
+reused after retirement.</p>
+<h3 id="c1-control-framing">C.1 Control framing</h3>
+<p>A control request is a <code>SPT/1</code> envelope of class 1 (§9.5) sealed to the relay's
+service encryption key and signed by a device signing key (§7.1). Its decrypted
+CMS content is one CBOR map:</p>
+<table>
+<thead>
+<tr>
+<th>Label</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>operation code (C.2) — uint</td>
+</tr>
+<tr>
+<td>1</td>
+<td>operation body — CBOR map (C.2)</td>
+</tr>
+</tbody>
+</table>
+<p>A control response is a map <code>{0: status code (C.3), 1: response body (C.2)}</code>,
+COSE-signed by the relay's service signing key. An operation code that the relay
+does not know, or that is sent to a transport that does not carry it, gets
+<code>UNSUPPORTED_OPERATION</code> (18); a body that fails its schema gets
+<code>INVALID_ENVELOPE</code> (1).</p>
+<h3 id="c2-operation-registry">C.2 Operation registry</h3>
+<p>Authentication column: <em>unauth</em> = no account state needed; <em>auth</em> = a live
+device of the account on the receiving relay; <em>stream</em> = accepted only on the
+delivery stream (§15.5).</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Name</th>
+<th>Auth</th>
+<th>Request body (labels)</th>
+<th>Response body (labels)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>(reserved)</td>
+<td>—</td>
+<td>unused: never wire-valid</td>
+<td></td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>REGISTER</code></td>
+<td>unauth</td>
+<td>0 username (text, MAY be absent), 1 root SPKI (44), 2 device ID (16), 3 device signing SPKI (44), 4 device encryption SPKI (44), 5 manifest COSE (bytes), 6–7 reserved (retired), 8 prekey records (array of COSE bytes)</td>
+<td>0 username, 1 account ID, 2 descriptor COSE</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>LOOKUP</code></td>
+<td>auth</td>
+<td>0 address (text)</td>
+<td>0 account ID, 1 root SPKI, 2 manifest COSE, 3 devices array, 4 server ID, 5 created (uint), 6 expires (uint), 7 descriptor COSE, 8 profile COSE (optional). Device entry: 0 device ID, 1 signing SPKI, 2 encryption SPKI, 3 prekey ID (optional), 4 prekey SPKI (optional), 5 manifest COSE (optional)</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>PREKEY_UPLOAD</code></td>
+<td>auth</td>
+<td>0 array of prekey records (COSE bytes)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>SEND</code></td>
+<td>auth</td>
+<td>0 array of peer envelopes (bytes)</td>
+<td>0 results array; result entry: 0 message ID, 1 status code (C.3)</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>FETCH</code></td>
+<td>auth</td>
+<td>0 max items (uint, optional; server caps at §24)</td>
+<td>0 items array; item: 0 envelope, 1 sender username, 2 sender root SPKI, 3 sender manifest COSE, 4 sender signing SPKI, 5 sender profile COSE (optional); 1 prekeys left (uint, optional)</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>ACK</code></td>
+<td>auth</td>
+<td>0 array of message IDs (16 bytes each)</td>
+<td>0 deleted count (uint)</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>HANDLE_CHECK</code></td>
+<td>unauth</td>
+<td>0 device encryption SPKI (44), 1 wanted handle (text)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>8</td>
+<td>—</td>
+<td>—</td>
+<td>reserved (retired passkey assertion; never reused)</td>
+<td></td>
+</tr>
+<tr>
+<td>9</td>
+<td><code>PROFILE_PUBLISH</code></td>
+<td>auth</td>
+<td>0 profile record COSE, 1 avatar (optional, ≤65536 octets)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>PROFILE_AVATAR</code></td>
+<td>auth</td>
+<td>0 avatar (≤65536 octets)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>11</td>
+<td><code>SUBSCRIBE</code></td>
+<td>stream</td>
+<td>empty</td>
+<td>stream frames (§15.5)</td>
+</tr>
+<tr>
+<td>12</td>
+<td><code>TRANSFER_PUT</code></td>
+<td>auth</td>
+<td>0 transfer ID (16), 1 index (uint), 2 count (uint, 1–8192), 3 sealed chunk (1 MiB + 16), 4 requested retention seconds (optional, capped at §24)</td>
+<td>0 received count, 1 complete (bool)</td>
+</tr>
+<tr>
+<td>13</td>
+<td><code>TRANSFER_GET</code></td>
+<td>auth</td>
+<td>0 transfer ID (16), 1 index (uint)</td>
+<td>0 chunk bytes</td>
+</tr>
+<tr>
+<td>14</td>
+<td><code>ICE_SERVERS</code></td>
+<td>auth</td>
+<td>empty</td>
+<td>0 servers array; entry: 0 URLs (text array), 1 username (optional), 2 credential (optional); 1 lifetime (uint)</td>
+</tr>
+<tr>
+<td>15</td>
+<td><code>PUSH_REGISTER</code></td>
+<td>auth</td>
+<td>0 subscription document (UTF-8 JSON; absent/empty = remove)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>16</td>
+<td><code>PAIRING_OPEN</code></td>
+<td>auth</td>
+<td>0 beacon key (32), 1 sealed beacon (AES-GCM under the pairing secret, §17.1)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>17</td>
+<td><code>PAIRING_READ</code></td>
+<td>auth</td>
+<td>0 encryption SPKI (44, optional; the receiving device's), 1 beacon key (32)</td>
+<td>0 sealed beacon, 1 sealed request, 2 sealed response (optional; response only when the receiving device's SPKI matches the beacon signer, §17.1)</td>
+</tr>
+<tr>
+<td>18</td>
+<td><code>PAIRING_WRITE</code></td>
+<td>auth</td>
+<td>0 encryption SPKI (44, the new device's), 1 beacon key (32), 2 sealed request (AES-GCM under the pairing secret)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>19</td>
+<td><code>DEVICE_ADD</code></td>
+<td>auth</td>
+<td>0 manifest COSE, 1 signing SPKI (44), 2 encryption SPKI (44), 3 prekey records (array)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>20</td>
+<td><code>PAIRING_RESPOND</code></td>
+<td>auth</td>
+<td>0 beacon key (32), 1 sealed response (AES-GCM under the pairing secret)</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>21</td>
+<td><code>ACCOUNT_DELETE</code></td>
+<td>auth</td>
+<td>empty</td>
+<td>empty</td>
+</tr>
+<tr>
+<td>≥22</td>
+<td>(reserved)</td>
+<td>—</td>
+<td>unassigned; relays reject with 18</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>All byte lengths are exact unless stated otherwise. Every body MUST be a map;
+absent optional labels mean &quot;not supplied&quot;; receivers MUST ignore unknown
+labels (§1.3).</p>
+<h3 id="c3-status-code-registry">C.3 Status code registry</h3>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Name</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>OK</code></td>
+<td>success</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>INVALID_ENVELOPE</code></td>
+<td>decoding, framing, or schema failure</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>INVALID_SIGNATURE</code></td>
+<td>COSE/inner signature did not verify</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>INVALID_CERTIFICATE</code></td>
+<td>manifest or device certificate rejected</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>UNTRUSTED_SERVER</code></td>
+<td>descriptor not trusted by the client</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>UNTRUSTED_CONTACT</code></td>
+<td>contact failed verification policy</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>REPLAY_DETECTED</code></td>
+<td>outside the replay window or re-delivered</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>MESSAGE_EXPIRED</code></td>
+<td>past the expiry window</td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>PREKEYS_EXHAUSTED</code></td>
+<td>no reservable one-time prekey</td>
+</tr>
+<tr>
+<td>9</td>
+<td><code>PREKEY_ALREADY_RESERVED</code></td>
+<td>prekey reservation raced</td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>DEVICE_REVOKED</code></td>
+<td>device status blocks the operation (SPT/1.1 enforcement)</td>
+</tr>
+<tr>
+<td>11</td>
+<td><code>ACCOUNT_NOT_FOUND</code></td>
+<td>no such account on this relay</td>
+</tr>
+<tr>
+<td>12</td>
+<td>—</td>
+<td>reserved (retired; never reused)</td>
+</tr>
+<tr>
+<td>13</td>
+<td><code>AUTHORIZATION_FAILED</code></td>
+<td>the authenticated device may not do this</td>
+</tr>
+<tr>
+<td>14</td>
+<td><code>ATTACHMENT_INVALID</code></td>
+<td>transfer framing or sealed chunk rejected</td>
+</tr>
+<tr>
+<td>15</td>
+<td><code>ATTACHMENT_EXPIRED</code></td>
+<td>transfer past retention</td>
+</tr>
+<tr>
+<td>16</td>
+<td><code>SERVER_MISMATCH</code></td>
+<td>envelope addressed to another relay (§19.2)</td>
+</tr>
+<tr>
+<td>17</td>
+<td><code>UNSUPPORTED_VERSION</code></td>
+<td>envelope version label unknown (§9.4)</td>
+</tr>
+<tr>
+<td>18</td>
+<td><code>UNSUPPORTED_OPERATION</code></td>
+<td>operation unknown or wrong transport</td>
+</tr>
+<tr>
+<td>19</td>
+<td><code>RATE_LIMITED</code></td>
+<td>per-IP, per-device, or per-target limit hit</td>
+</tr>
+<tr>
+<td>20</td>
+<td><code>INTERNAL_ERROR</code></td>
+<td>relay fault; MUST NOT leak detail</td>
+</tr>
+<tr>
+<td>21</td>
+<td><code>USERNAME_UNAVAILABLE</code></td>
+<td>handle taken or invalid</td>
+</tr>
+<tr>
+<td>22</td>
+<td><code>PROFILE_REJECTED</code></td>
+<td>profile record or avatar rejected</td>
+</tr>
+<tr>
+<td>23</td>
+<td><code>QUEUE_FULL</code></td>
+<td>queue caps (§24) reached</td>
+</tr>
+<tr>
+<td>24</td>
+<td><code>TRANSFER_INCOMPLETE</code></td>
+<td>chunk count mismatch at finalisation</td>
+</tr>
+<tr>
+<td>25</td>
+<td><code>TRANSFER_QUOTA</code></td>
+<td>account transfer quota exceeded</td>
+</tr>
+<tr>
+<td>26</td>
+<td><code>TRANSFER_NOT_FOUND</code></td>
+<td>transfer ID unknown or expired</td>
+</tr>
+<tr>
+<td>27</td>
+<td><code>PAIRING_NOT_FOUND</code></td>
+<td>beacon key unknown or expired</td>
+</tr>
+</tbody>
+</table>
+<h3 id="c4-peer-message-registry">C.4 Peer-message registry</h3>
+<p>Inner CMS content of a peer envelope (class 2, §9.5) decodes to a CBOR map with
+the labels of §12.1. Its content type (label 1) is one of:</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Name</th>
+<th>Body schema (label 6)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>(reserved)</td>
+<td>unused: never wire-valid</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>TEXT</code></td>
+<td>absent: text lives in label 3</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>ATTACHMENT</code></td>
+<td>manifest travels in label 4 (§14.4); label 3 MAY carry a caption</td>
+</tr>
+<tr>
+<td>3</td>
+<td>—</td>
+<td>reserved (retired voice-note type; superseded by CT 2, §14.8)</td>
+</tr>
+<tr>
+<td>4</td>
+<td>—</td>
+<td>reserved (retired call-key type; superseded by §16.7 signalling)</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>DEVICE_MIRROR</code></td>
+<td>UTF-8 JSON text (§15.9); sent only to sibling devices</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>TYPING</code></td>
+<td>empty map; fire-and-forget</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>READ</code></td>
+<td>0 read-through message ID</td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>EDIT</code></td>
+<td>0 edited message ID, 1 replacement text</td>
+</tr>
+<tr>
+<td>9</td>
+<td><code>RETRACT</code></td>
+<td>0 retracted message ID</td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>REACTION</code></td>
+<td>0 target message ID, 1 emoji codepoint string, 2 op (0 add, 1 remove)</td>
+</tr>
+<tr>
+<td>11</td>
+<td><code>STICKER_PACK</code></td>
+<td>0 pack name, 1 sticker items</td>
+</tr>
+<tr>
+<td>12–63</td>
+<td>(reserved)</td>
+<td>unassigned; clients ignore unknown content types with an actionable fallback (§12.3)</td>
+</tr>
+<tr>
+<td>64</td>
+<td>ext-1 <code>GROUP_STATE</code></td>
+<td>§32.1 (registered extension)</td>
+</tr>
+<tr>
+<td>65</td>
+<td>ext-1 <code>SENDER_KEY</code></td>
+<td>§32.1 (registered extension)</td>
+</tr>
+<tr>
+<td>66</td>
+<td>ext-1 <code>GROUP_CALL</code></td>
+<td>§32.1 (registered extension)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="c5-peer-message-labels">C.5 Peer-message labels</h3>
+<table>
+<thead>
+<tr>
+<th>Label</th>
+<th>Meaning</th>
+<th>Present</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>conversation ID (16)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>1</td>
+<td>content type (C.4)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>2</td>
+<td>created (unix seconds, uint)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>3</td>
+<td>text (UTF-8)</td>
+<td>TEXT (and captions)</td>
+</tr>
+<tr>
+<td>4</td>
+<td>attachment manifest COSE (§14.4)</td>
+<td>ATTACHMENT</td>
+</tr>
+<tr>
+<td>5</td>
+<td>reply-to message ID (16)</td>
+<td>replies</td>
+</tr>
+<tr>
+<td>6</td>
+<td>content-type body (C.4)</td>
+<td>per C.4</td>
+</tr>
+<tr>
+<td>7</td>
+<td>sender account ID (16)</td>
+<td>SHOULD always be present</td>
+</tr>
+<tr>
+<td>8</td>
+<td>sender signing SPKI (44)</td>
+<td>SHOULD always be present</td>
+</tr>
+<tr>
+<td>9</td>
+<td>recipient account ID (16)</td>
+<td>SHOULD always be present</td>
+</tr>
+<tr>
+<td>10</td>
+<td>recipient device ID (16)</td>
+<td>SHOULD always be present</td>
+</tr>
+<tr>
+<td>11</td>
+<td>conversation ID copy (16)</td>
+<td>SHOULD always be present</td>
+</tr>
+<tr>
+<td>≥12</td>
+<td>(reserved)</td>
+<td>unassigned; ignored (§1.3)</td>
+</tr>
+</tbody>
+</table>
+<p>Labels 7–11 bind the inner identity to the outer envelope (§12.1). A client
+MUST verify these labels when present and reject mismatches. Until SPT/1.1, a
+message that lacks them is still acceptable if its outer signature and
+conversation bind correctly; SPT/1.1 makes them mandatory for senders.</p>
+<h3 id="c6-descriptor-labels">C.6 Descriptor labels</h3>
+<table>
+<thead>
+<tr>
+<th>Label</th>
+<th>Meaning</th>
+<th>Present</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>protocol version (uint, <code>1</code>)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>1</td>
+<td>server ID (16)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>2</td>
+<td>root SPKI (44)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>3</td>
+<td>service signing SPKI (44)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>4</td>
+<td>service encryption SPKI (44)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>5</td>
+<td>sequence (uint, strictly increasing)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>6</td>
+<td>issued at (unix seconds)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>7</td>
+<td>expires at (unix seconds)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>8</td>
+<td>base URL (text)</td>
+<td>always</td>
+</tr>
+<tr>
+<td>9</td>
+<td>extensions (array of uint)</td>
+<td>always (MAY be empty)</td>
+</tr>
+<tr>
+<td>10</td>
+<td>profile policy map (§31.4/§31.5)</td>
+<td>optional</td>
+</tr>
+<tr>
+<td>11</td>
+<td>VAPID public key (base64url of the 65-byte uncompressed P-256 point)</td>
+<td>optional</td>
+</tr>
+<tr>
+<td>12</td>
+<td>capabilities (array of uint; 1–63 fixed, 64 upward extension-assigned; absent/empty = none)</td>
+<td>optional</td>
+</tr>
+<tr>
+<td>≥13</td>
+<td>(reserved)</td>
+<td>unassigned; ignored (§1.3)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Capability codes.</strong> No capability codes are assigned in frozen SPT/1.0. Code
+1 is reserved for the Note-to-Self sync service of the SPT/1.1 continuation
+module. A client MUST ignore capability codes it does not implement.</p>
+<h3 id="c7-registration-and-pairing-schema-cross-reference">C.7 Registration and pairing schema cross-reference</h3>
+<p>The <code>REGISTER</code> and device-addition bodies above are the schemas behind §8.3,
+§8.4, §17.1, and §5.7; the pairing ops' sealed blobs are defined in §17.1 and
+are opaque to the relay. Where this appendix and an operation's section text
+disagree, the appendix table is normative and the section text is explanatory.</p>
 </main>
 <footer class="site-foot">
   <div class="wrap">
