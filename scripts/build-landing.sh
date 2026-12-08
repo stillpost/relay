@@ -24,7 +24,7 @@ fi
 # The spec arrives as a page under /spec/v1/. Frontmatter first, body verbatim.
 mkdir -p internal/landing/site/v1
 {
-	printf '%s\n' '---' 'title: "Stillpost Protocol — SPT/1 Specification"' '---' ''
+	printf '%s\n' '---' 'title: "Stillpost Protocol — SPT/1 Specification"' 'section: "Protocol specification"' '---' ''
 	cat "$SPEC"
 } > internal/landing/site/v1/index.md
 

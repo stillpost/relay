@@ -1,3 +1,7 @@
+# Clients
+title: "Stillpost — clients"
+---
+
 Stillpost clients are thin interfaces over one shared Rust core: every
 protocol decision — sealing, verification, groups, calls, attachments — is
 made in the core, and the conformance suite holds each port to the same

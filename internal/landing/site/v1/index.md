@@ -1,5 +1,6 @@
 ---
 title: "Stillpost Protocol — SPT/1 Specification"
+section: "Protocol specification"
 ---
 
 # Stillpost Protocol — Specification
