@@ -1,13 +1,17 @@
 # Stillpost relay. Pure Go (no cgo), so the final image is a static binary.
 # The landing site renders at build time from the pinned protocol submodule
 # (scripts/build-landing.sh) and is embedded — no rendered output is ever
-# committed to the repository.
+# committed to the repository. The ssg renderer is the checksum-pinned
+# release binary.
 FROM golang:1.27 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . ./
-RUN go install github.com/isworking/ssg@v1.0.1
+RUN curl -fsSL -o /usr/local/bin/ssg \
+      https://github.com/isworking/ssg/releases/download/v1.0.1/ssg-v1.0.1-linux-x64 \
+    && chmod +x /usr/local/bin/ssg \
+    && echo "52715d9b6ecdbcaa16e1fc021e3f619e520bbaca7c5db27665daa0424c12b321  /usr/local/bin/ssg" | sha256sum -c -
 RUN scripts/build-landing.sh
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/stillpost-server ./cmd/stillpost-server
 
