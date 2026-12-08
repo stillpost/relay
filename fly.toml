@@ -18,8 +18,7 @@ primary_region = "sin"
     -turn-listen=fly-global-services:3478 \
     -turn-relay-bind=fly-global-services \
     -turn-ports=50000-50019 \
-    -turn-ip=149.248.212.64 \
-    -landing-url=https://stillpost-landing.vercel.app"""
+    -turn-ip=149.248.212.64"""
 
 [[mounts]]
   source = "relay_data"
