@@ -1137,7 +1137,7 @@ A `SPT/1` client MUST:
 - Use the exact cryptographic and encoding profile.
 - Sign and encrypt all application-level requests and responses.
 - Validate server descriptors, certificates, manifests, and contact fingerprints.
-- Refuse stale or revoked device state.
+- Refuse stale device state, and reject devices whose manifest status reads revoked (the revocation flows that publish such state are the SPT/1.1 continuation of §17.2; the status and epoch fields this rule reads are already in the 1.0 wire).
 - Use recipient one-time prekeys for peer messages and fail closed on exhaustion.
 - Encrypt attachment chunks before upload.
 - Verify each peer envelope before decryption or presentation.
@@ -1164,7 +1164,7 @@ A `SPT/1` server MUST:
 
 ### 25.3 Interoperability conformance
 
-Two implementations are interoperable only if they produce and consume identical deterministic-CBOR, CMS DER, and COSE_Sign1 fixtures; agree on identity and certificate validation; and exchange messages, attachments, acknowledgements, and federation operations without implementation-specific exceptions.
+Two implementations are interoperable only if they produce and consume identical deterministic-CBOR, CMS DER, and COSE_Sign1 fixtures; agree on identity and certificate validation; and exchange messages, attachments, and acknowledgements without implementation-specific exceptions. Federation operations are reserved for a future registered extension (§30.3) and are not part of this profile's interoperability requirement.
 
 ## 26. Test-vector and acceptance suite
 
@@ -1176,7 +1176,7 @@ The reference test suite MUST include at least:
 4. COSE_Sign1 with the registered ML-DSA-87 algorithm and the exact `SPT/1` protected headers and external AAD.
 5. Deterministic-CBOR encoding vectors, including map ordering and malformed/non-deterministic encodings.
 6. Account-root fingerprint and account ID vectors.
-7. Device certificate, manifest, epoch, and revocation vectors.
+7. Device certificate, manifest, and epoch vectors, including manifest status and epoch-field structure vectors (the revocation flows that exercise them are deferred per §17.2).
 8. Contact verification and root-key-change vectors.
 9. Registration and handle-probe request and response framing vectors.
 10. Prekey reservation races, exhaustion, expiry, consumption, and deletion vectors.
@@ -1200,8 +1200,8 @@ The reference test suite MUST include at least:
 - Confirm the message is deleted from the queue after valid acknowledgement or expiry.
 - Send and receive encrypted attachments and voice messages.
 - Establish a call through a TURN relay and verify SFrame media cannot be decrypted by the relay.
-- Add a second device, synchronise account authority securely, and revoke one device.
-- Confirm the revoked device receives no new messages.
+- Add a second device and synchronise account authority securely across the account's relays.
+- Delete an account and confirm its queue and presence are cleared, then re-register on trusted hardware (the accepted 1.0 mitigation for a compromised device, §17.2).
 - Migrate an account to a new relay without changing account ID or existing device keys.
 - Register the same account-root on two relays and exchange messages with a relay's users through the account held on that relay.
 - Restore an account from an encrypted backup using the recovery secret.
@@ -1635,24 +1635,24 @@ the labels of §12.1. Its content type (label 1) is one of:
 | 12–63 | (reserved) | unassigned; clients ignore unknown content types with an actionable fallback (§12.3) |
 | 64 | ext-1 `GROUP_STATE` | §32.1 (registered extension) |
 | 65 | ext-1 `SENDER_KEY` | §32.1 (registered extension) |
-| 66 | ext-1 `GROUP_CALL` | §32.1 (registered extension) |
+| 66 | ext-1 `GROUP_TEXT` | §32.1.2 (registered extension) |
 
 ### C.5 Peer-message labels
 
 | Label | Meaning | Present |
 |---|---|---|
-| 0 | conversation ID (16) | always |
+| 0 | conversation ID (48) | always |
 | 1 | content type (C.4) | always |
 | 2 | created (unix seconds, uint) | always |
 | 3 | text (UTF-8) | TEXT (and captions) |
 | 4 | attachment manifest COSE (§14.4) | ATTACHMENT |
 | 5 | reply-to message ID (16) | replies |
 | 6 | content-type body (C.4) | per C.4 |
-| 7 | sender account ID (16) | SHOULD always be present |
+| 7 | sender account ID (48) | SHOULD always be present |
 | 8 | sender signing SPKI (44) | SHOULD always be present |
-| 9 | recipient account ID (16) | SHOULD always be present |
+| 9 | recipient account ID (48) | SHOULD always be present |
 | 10 | recipient device ID (16) | SHOULD always be present |
-| 11 | conversation ID copy (16) | SHOULD always be present |
+| 11 | conversation ID copy (48) | SHOULD always be present |
 | ≥12 | (reserved) | unassigned; ignored (§1.3) |
 
 Labels 7–11 bind the inner identity to the outer envelope (§12.1). A client
