@@ -2,3 +2,4 @@
 *.db
 *.db-journal
 internal/landing/spec/.ssg-dist
+internal/landing/manifest.json
