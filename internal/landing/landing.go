@@ -76,18 +76,18 @@ func serveSpec(w http.ResponseWriter, r *http.Request) {
 		ext, _ = negotiateFormat(r.Header.Get("Accept"))
 		p += ext
 	}
-	var contentType string
+	var contentType, format string
 	switch ext {
 	case ".html":
-		contentType = "text/html; charset=utf-8"
+		contentType, format = "text/html; charset=utf-8", "html"
 	case ".md":
-		contentType = "text/markdown; charset=utf-8"
+		contentType, format = "text/markdown; charset=utf-8", "md"
 	case ".txt":
-		contentType = "text/plain; charset=utf-8"
+		contentType, format = "text/plain; charset=utf-8", "txt"
 	case ".css":
-		contentType = "text/css; charset=utf-8"
+		contentType, format = "text/css; charset=utf-8", ""
 	case ".xml":
-		contentType = "application/xml; charset=utf-8"
+		contentType, format = "application/xml; charset=utf-8", ""
 	default:
 		http.NotFound(w, r)
 		return
@@ -99,5 +99,15 @@ func serveSpec(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=3600")
+	if format != "" {
+		// The same page exists in three renderings; say which one is served
+		// (X-SSG-Format, ssg's convention) and where the others live
+		// (Link rel=alternate), so text-capable clients can find them.
+		w.Header().Set("X-SSG-Format", format)
+		if ext == ".html" {
+			base := strings.TrimSuffix(p, ext)
+			w.Header().Set("Link", "</spec/"+base+".md>; rel=\"alternate\", </spec/"+base+".txt>; rel=\"alternate\"")
+		}
+	}
 	_, _ = w.Write(b)
 }
