@@ -8,11 +8,13 @@
 // profile and are rejected on decode.
 //
 // Decoding is strict: non-minimal integer lengths, indefinite lengths,
-// duplicate map keys, unknown major types (tags, floats, simple values),
-// excessive depth, and trailing garbage are all rejected.
+// map keys out of canonical order (which subsumes duplicates), unknown
+// major types (tags, floats, simple values), excessive depth, elements
+// beyond the per-decode budget, and trailing garbage are all rejected.
 package cbor
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 )
@@ -208,7 +210,7 @@ func head(major byte, n uint64) []byte {
 // Decode strictly decodes exactly one CBOR value and requires full input
 // consumption.
 func Decode(data []byte) (any, error) {
-	v, used, err := decodeAt(data, 0)
+	v, used, err := decodeAt(data, 0, new(int))
 	if err != nil {
 		return nil, err
 	}
@@ -219,11 +221,15 @@ func Decode(data []byte) (any, error) {
 }
 
 // DecodePrefix decodes one CBOR value and reports how many bytes it spans.
-func DecodePrefix(data []byte) (any, int, error) { return decodeAt(data, 0) }
+func DecodePrefix(data []byte) (any, int, error) { return decodeAt(data, 0, new(int)) }
 
-func decodeAt(data []byte, depth int) (any, int, error) {
+func decodeAt(data []byte, depth int, budget *int) (any, int, error) {
 	if depth > maxDepth {
 		return nil, 0, ErrTooDeep
+	}
+	*budget++
+	if *budget > maxTotal {
+		return nil, 0, errors.New("cbor: element budget exceeded")
 	}
 	if len(data) == 0 {
 		return nil, 0, errors.New("cbor: unexpected end of input")
@@ -259,9 +265,9 @@ func decodeAt(data []byte, depth int) (any, int, error) {
 		}
 		return string(cp), used + int(arg), nil
 	case 4:
-		return decodeArrayOrMap(data, used, arg, depth, false)
+		return decodeArrayOrMap(data, used, arg, depth, budget, false)
 	case 5:
-		return decodeArrayOrMap(data, used, arg, depth, true)
+		return decodeArrayOrMap(data, used, arg, depth, budget, true)
 	default:
 		return nil, 0, errors.New("cbor: major type not in profile")
 	}
@@ -314,32 +320,40 @@ func readArg(data []byte, ai byte) (uint64, int, error) {
 	return 0, 0, errors.New("cbor: reserved additional info")
 }
 
-func decodeArrayOrMap(data []byte, bodyStart int, count uint64, depth int, isMap bool) (any, int, error) {
+func decodeArrayOrMap(data []byte, bodyStart int, count uint64, depth int, budget *int, isMap bool) (any, int, error) {
 	if count > maxTotal {
 		return nil, 0, errors.New("cbor: container too large")
 	}
 	rest := data[bodyStart:]
 	var items []any
 	var pairs []KV
+	var prevKey []byte
 	for i := uint64(0); i < count; i++ {
 		if isMap {
-			k, used, err := decodeAt(rest, depth+1)
+			k, used, err := decodeAt(rest, depth+1, budget)
 			if err != nil {
 				return nil, 0, err
 			}
-			v, used2, err := decodeAt(rest[used:], depth+1)
+			v, used2, err := decodeAt(rest[used:], depth+1, budget)
 			if err != nil {
 				return nil, 0, err
 			}
-			for _, kv := range pairs {
-				if keysEqual(kv.Key, k) {
-					return nil, 0, errors.New("cbor: duplicate map key")
-				}
+			// Deterministic encoding (§9.4) orders map keys by their
+			// encoded form. Enforcing it here makes duplicate detection
+			// linear (equal keys are adjacent) and closes the hash-
+			// grinding door on group state, which hashes received bytes.
+			enc, err := Encode(k)
+			if err != nil {
+				return nil, 0, err
 			}
+			if prevKey != nil && bytes.Compare(enc, prevKey) <= 0 {
+				return nil, 0, errors.New("cbor: map keys not in canonical order")
+			}
+			prevKey = enc
 			pairs = append(pairs, KV{Key: k, Val: v})
 			rest = rest[used+used2:]
 		} else {
-			v, used, err := decodeAt(rest, depth+1)
+			v, used, err := decodeAt(rest, depth+1, budget)
 			if err != nil {
 				return nil, 0, err
 			}

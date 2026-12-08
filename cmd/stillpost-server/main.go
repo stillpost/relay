@@ -140,9 +140,12 @@ func main() {
 	}
 	if *rateMax > 0 {
 		cfg.RateMax = *rateMax
-		cfg.TrustProxyIP = *trustProxyIP
-		cfg.LookupMax = *lookupMax
 	}
+	// These are not rate sizes: gating them on -rate-max silently ignored
+	// them whenever the default limit was kept, leaving production keyed
+	// on the proxy address instead of the client.
+	cfg.TrustProxyIP = *trustProxyIP
+	cfg.LookupMax = *lookupMax
 	if *ctlMax > 0 {
 		cfg.CtlMax = *ctlMax
 	}

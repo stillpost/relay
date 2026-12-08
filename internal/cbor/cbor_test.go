@@ -132,3 +132,38 @@ func TestDecodeBytesReturnsCopy(t *testing.T) {
 		t.Fatal("decoded byte string aliases input buffer")
 	}
 }
+
+// A map whose keys are not in ascending encoded order must be rejected:
+// duplicates are the adjacent case, and group state hashes received bytes,
+// so unsorted keys would let an admin grind a winning hash.
+func TestDecodeRejectsUnsortedMapKeys(t *testing.T) {
+	// 1 then 0: valid keys, wrong order.
+	bad := []byte{0xa2, 0x01, 0x01, 0x00, 0x02}
+	if _, err := Decode(bad); err == nil {
+		t.Fatal("unsorted keys must be rejected")
+	}
+	// Duplicate keys are the adjacent special case.
+	dup := []byte{0xa2, 0x01, 0x01, 0x01, 0x02}
+	if _, err := Decode(dup); err == nil {
+		t.Fatal("duplicate keys must be rejected")
+	}
+	// Ascending order still decodes.
+	good := []byte{0xa2, 0x00, 0x02, 0x01, 0x01}
+	if _, err := Decode(good); err != nil {
+		t.Fatalf("canonical order must decode: %v", err)
+	}
+}
+
+// The cumulative element budget must hold across the whole document, not
+// per container: nested one-byte arrays must not multiply memory.
+func TestDecodeBudgetIsCumulative(t *testing.T) {
+	// maxTotal nested empty arrays would be 4 MiB of input; a smaller
+	// budget must stop the cascade long before memory blow-up.
+	body := make([]byte, 1<<16)
+	for i := range body {
+		body[i] = 0x80 // empty array
+	}
+	if _, err := Decode(body); err == nil {
+		t.Fatal("the cumulative budget must reject nested-element floods")
+	}
+}

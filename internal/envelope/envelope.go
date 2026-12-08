@@ -233,6 +233,7 @@ func Open(blob []byte) (*Envelope, *cose.Sign1, error) {
 		return nil, nil, err
 	}
 	e := &Envelope{}
+	haveVersion := false
 	for _, kv := range m.Pairs {
 		label, err := cbor.AsUint(kv.Key)
 		if err != nil {
@@ -244,6 +245,7 @@ func Open(blob []byte) (*Envelope, *cose.Sign1, error) {
 			if err != nil || ver != protocolVersion {
 				return nil, nil, errors.New("envelope: unsupported protocol version")
 			}
+			haveVersion = true
 		case labelClass:
 			cls, err := cbor.AsUint(kv.Val)
 			if err != nil {
@@ -306,6 +308,9 @@ func Open(blob []byte) (*Envelope, *cose.Sign1, error) {
 			// unknown outer labels to keep encoding deterministic.
 			return nil, nil, fmt.Errorf("envelope: unknown outer label %d", label)
 		}
+	}
+	if !haveVersion {
+		return nil, nil, errors.New("envelope: version and class are required")
 	}
 	if err := e.validate(); err != nil {
 		return nil, nil, err

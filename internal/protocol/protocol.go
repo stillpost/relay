@@ -118,9 +118,7 @@ const (
 // extension-registry assignments.
 const (
 	PeerContentText       uint64 = 1
-	PeerContentVoice      uint64 = 2
-	PeerContentAttachment uint64 = 3
-	PeerContentCallKey    uint64 = 4
+	PeerContentAttachment uint64 = 2
 
 	PeerContentTyping   uint64 = 6  // ephemeral typing notice, never stored
 	PeerContentRead     uint64 = 7  // read receipt: {0: highest read message id}
