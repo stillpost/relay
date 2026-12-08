@@ -6,6 +6,8 @@ package conformance
 // §16.8). Each implementation generates these and verifies the other's.
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
@@ -17,6 +19,8 @@ import (
 
 	"bytes"
 	"time"
+
+	"golang.org/x/crypto/argon2"
 
 	"stillpost/server/internal/attachment"
 	"stillpost/server/internal/cbor"
@@ -68,6 +72,7 @@ type Extras struct {
 	Descriptor     *DescriptorVector  `json:"descriptor,omitempty"`
 	ControlFraming *ControlVector     `json:"control_framing,omitempty"`
 	HandleProbe    *HandleProbeVector `json:"handle_probe,omitempty"`
+	Backup         *BackupVector      `json:"backup,omitempty"`
 }
 
 // The plaintext of attachment vectors is a rule, not data, so a vector
@@ -328,6 +333,10 @@ func generateExtras(p Party, k *keys) (Extras, error) {
 		return x, err
 	}
 	x.HandleProbe, err = genHandleProbe(p)
+	if err != nil {
+		return x, err
+	}
+	x.Backup, err = genBackup()
 	return x, err
 }
 
@@ -347,7 +356,10 @@ func verifyExtras(x Extras) error {
 	if err := verifyControlFraming(x.ControlFraming); err != nil {
 		return err
 	}
-	return verifyHandleProbe(x.HandleProbe)
+	if err := verifyHandleProbe(x.HandleProbe); err != nil {
+		return err
+	}
+	return verifyBackup(x.Backup)
 }
 
 // ---------------------------------------------------------------------------
@@ -549,4 +561,338 @@ func verifyHandleProbe(v *HandleProbeVector) error {
 		return errors.New("handle probe: fields do not match the vector")
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// SPT-012 backup container vectors (SPECIFICATION-1.1 §4.8). The container
+// KATs use fixed salt/nonce so both implementations produce byte-identical
+// envelopes; the fixture phrase for entropy 0xAB*32 is a pinned constant
+// carried identically on both sides.
+// ---------------------------------------------------------------------------
+
+const backupFixturePhrase = "produce front turtle firm rival still push install " +
+	"produce front turtle firm rival still push install " +
+	"produce front turtle firm rival still push infant"
+
+const (
+	backupMagic          = "SPBC"
+	backupFmt            = uint64(1)
+	backupProfileSeed    = uint64(1)
+	backupProfilePass    = uint64(2)
+	backupKDFArgon2id    = uint64(1)
+	backupKDFHKDF        = uint64(2)
+	backupAEAD           = uint64(1)
+	backupSeedInfo       = "Stillpost SPT/1.1 container seed-profile"
+	backupPassphraseInfo = "Stillpost SPT/1.1 container passphrase-profile"
+	backupPassphrase     = "correct horse battery staple"
+	backupArgon2M        = uint32(65536)
+	backupArgon2T        = uint32(3)
+	backupArgon2P        = uint8(1)
+	backupSaltLen        = 16
+	backupNonceLen       = 12
+)
+
+type BackupVector struct {
+	Entropy             string         `json:"entropy"`
+	Phrase              string         `json:"phrase"`
+	Passphrase          string         `json:"passphrase"`
+	ContainerSeed       string         `json:"container_seed"`
+	ContainerPassphrase string         `json:"container_passphrase"`
+	Payload             map[string]any `json:"payload"`
+	Created             uint64         `json:"created"`
+	Generation          uint64         `json:"generation"`
+}
+
+func backupEntropy() []byte { return bytes.Repeat([]byte{0xAB}, 32) }
+
+// backupPayloadJSON mirrors the Rust generator's fixture byte for byte
+// (§4.5): text keys throughout; byte-shaped values are lowercase-hex text.
+func backupPayloadJSON() map[string]any {
+	ab := func(n int, b byte) string { return hex.EncodeToString(bytes.Repeat([]byte{b}, n)) }
+	return map[string]any{
+		"state_version": 1,
+		"account":       map[string]any{"account_id": ab(48, 0xA1), "root_spki": ab(44, 0xA2), "manifest_epoch": 7},
+		"contacts": []any{map[string]any{
+			"account_id": ab(48, 0xB1), "root_spki": ab(44, 0xB2),
+			"addresses":  map[string]any{"relay.example.test": "sam"},
+			"nickname":   "Sam", "verified": 1, "blocked": 0,
+		}},
+		"settings": map[string]any{"appearance.theme": "mocha", "compression.target_kib": 512},
+		"conversations_meta": []any{map[string]any{
+			"address": "sam@relay.example.test", "kind": 1, "ttl": 86400, "pinned": 1, "last_read": 42,
+		}},
+		"groups": []any{},
+	}
+}
+
+func backupPayloadCBOR() (*cbor.Map, error) {
+	// Byte-shaped values are lowercase-hex text inside the container payload
+	// (SPECIFICATION-1.1 §4.5): the payload bridge is JSON-shaped, so raw
+	// bytes are never carried.
+	ab := func(n int, b byte) string { return hex.EncodeToString(bytes.Repeat([]byte{b}, n)) }
+	return cbor.NewMap(
+		cbor.KV{Key: "state_version", Val: uint64(1)},
+		cbor.KV{Key: "account", Val: cbor.NewMap(
+			cbor.KV{Key: "account_id", Val: ab(48, 0xA1)},
+			cbor.KV{Key: "root_spki", Val: ab(44, 0xA2)},
+			cbor.KV{Key: "manifest_epoch", Val: uint64(7)},
+		)},
+		cbor.KV{Key: "contacts", Val: []any{cbor.NewMap(
+			cbor.KV{Key: "account_id", Val: ab(48, 0xB1)},
+			cbor.KV{Key: "root_spki", Val: ab(44, 0xB2)},
+			cbor.KV{Key: "addresses", Val: cbor.NewMap(cbor.KV{Key: "relay.example.test", Val: "sam"})},
+			cbor.KV{Key: "nickname", Val: "Sam"},
+			cbor.KV{Key: "verified", Val: uint64(1)},
+			cbor.KV{Key: "blocked", Val: uint64(0)},
+		)}},
+		cbor.KV{Key: "settings", Val: cbor.NewMap(
+			cbor.KV{Key: "appearance.theme", Val: "mocha"},
+			cbor.KV{Key: "compression.target_kib", Val: uint64(512)},
+		)},
+		cbor.KV{Key: "conversations_meta", Val: []any{cbor.NewMap(
+			cbor.KV{Key: "address", Val: "sam@relay.example.test"},
+			cbor.KV{Key: "kind", Val: uint64(1)},
+			cbor.KV{Key: "ttl", Val: uint64(86400)},
+			cbor.KV{Key: "pinned", Val: uint64(1)},
+			cbor.KV{Key: "last_read", Val: uint64(42)},
+		)}},
+		cbor.KV{Key: "groups", Val: []any{}},
+	), nil
+}
+
+func backupCEK(profile uint64, secret, salt []byte) ([]byte, error) {
+	switch profile {
+	case backupProfileSeed:
+		return hkdf.Key(sha256.New, secret, salt, backupSeedInfo, 32)
+	case backupProfilePass:
+		ikm := argon2.IDKey(secret, salt, backupArgon2T, backupArgon2M, backupArgon2P, 32)
+		return hkdf.Key(sha256.New, ikm, salt, backupPassphraseInfo, 32)
+	}
+	return nil, errors.New("backup: unknown profile")
+}
+
+func backupSeal(profile uint64, secret, salt, nonce, plaintext []byte, created uint64, generation *uint64) ([]byte, error) {
+	cek, err := backupCEK(profile, secret, salt)
+	if err != nil {
+		return nil, err
+	}
+	kdfID := backupKDFHKDF
+	kv := []cbor.KV{{Key: uint64(0), Val: kdfID}}
+	if profile == backupProfilePass {
+		kv = []cbor.KV{
+			{Key: uint64(0), Val: backupKDFArgon2id},
+			{Key: uint64(1), Val: uint64(backupArgon2M)},
+			{Key: uint64(2), Val: uint64(backupArgon2T)},
+			{Key: uint64(3), Val: uint64(backupArgon2P)},
+		}
+	}
+	header := cbor.NewMap(
+		cbor.KV{Key: uint64(0), Val: backupFmt},
+		cbor.KV{Key: uint64(1), Val: profile},
+		cbor.KV{Key: uint64(2), Val: cbor.NewMap(kv...)},
+		cbor.KV{Key: uint64(3), Val: salt},
+		cbor.KV{Key: uint64(4), Val: nonce},
+		cbor.KV{Key: uint64(5), Val: backupAEAD},
+		cbor.KV{Key: uint64(6), Val: created},
+	)
+	if generation != nil {
+		header.Pairs = append(header.Pairs, cbor.KV{Key: uint64(7), Val: *generation})
+	}
+	headerBytes, err := cbor.Encode(header)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(cek)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	ct := gcm.Seal(nil, nonce, plaintext, append([]byte(backupMagic), headerBytes...))
+	out := append([]byte(backupMagic), headerBytes...)
+	return append(out, ct...), nil
+}
+
+func genBackup() (*BackupVector, error) {
+	entropy := backupEntropy()
+	salt := bytes.Repeat([]byte{0x11}, backupSaltLen)
+	nonce := bytes.Repeat([]byte{0x22}, backupNonceLen)
+	payload, err := backupPayloadCBOR()
+	if err != nil {
+		return nil, err
+	}
+	payloadBytes, err := cbor.Encode(payload)
+	if err != nil {
+		return nil, err
+	}
+	gen := uint64(3)
+	cSeed, err := backupSeal(backupProfileSeed, entropy, salt, nonce, payloadBytes, fixtureCreated, &gen)
+	if err != nil {
+		return nil, err
+	}
+	cPass, err := backupSeal(backupProfilePass, []byte(backupPassphrase), salt, nonce, payloadBytes, fixtureCreated, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &BackupVector{
+		Entropy: hex.EncodeToString(entropy), Phrase: backupFixturePhrase, Passphrase: backupPassphrase,
+		ContainerSeed: hex.EncodeToString(cSeed), ContainerPassphrase: hex.EncodeToString(cPass),
+		Payload: backupPayloadJSON(), Created: fixtureCreated, Generation: 3,
+	}, nil
+}
+
+// backupOpen decodes one container envelope with the given secret and
+// returns the payload map. Everything shared with the wire path stays in
+// the internal cbor package; the container itself is client-side, so the
+// relay verifies it here rather than through serverkeys.
+func backupOpen(containerHex string, secret []byte) (*cbor.Map, error) {
+	raw, err := hex.DecodeString(containerHex)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < 4+2 || string(raw[:4]) != backupMagic {
+		return nil, errors.New("backup: not a Stillpost backup container")
+	}
+	headerVal, used, err := cbor.DecodePrefix(raw[4:])
+	if err != nil {
+		return nil, err
+	}
+	header, err := cbor.AsMap(headerVal)
+	if err != nil {
+		return nil, err
+	}
+	getBytes := func(label uint64) ([]byte, error) {
+		v, ok := header.GetUint(label)
+		if !ok {
+			return nil, errors.New("backup: header missing label")
+		}
+		return cbor.AsBytes(v)
+	}
+	getUint := func(label uint64) (uint64, error) {
+		v, ok := header.GetUint(label)
+		if !ok {
+			return 0, errors.New("backup: header missing label")
+		}
+		return cbor.AsUint(v)
+	}
+	fmt_, err := getUint(0)
+	if err != nil {
+		return nil, err
+	}
+	if fmt_ != backupFmt {
+		return nil, errors.New("backup: unsupported container format")
+	}
+	profile, err := getUint(1)
+	if err != nil {
+		return nil, err
+	}
+	salt, err := getBytes(3)
+	if err != nil {
+		return nil, err
+	}
+	nonce, err := getBytes(4)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := getUint(5)
+	if err != nil {
+		return nil, err
+	}
+	if aead != backupAEAD || len(salt) != backupSaltLen || len(nonce) != backupNonceLen {
+		return nil, errors.New("backup: header aead or salt/nonce invalid")
+	}
+	cek, err := backupCEK(profile, secret, salt)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(cek)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := gcm.Open(nil, nonce, raw[4+used:], raw[:4+used])
+	if err != nil {
+		return nil, errors.New("backup: wrong key, or the container is corrupt")
+	}
+	payloadVal, err := cbor.Decode(pt)
+	if err != nil {
+		return nil, err
+	}
+	return cbor.AsMap(payloadVal)
+}
+
+// backupSpotChecks compares the decoded payload against the vector's JSON
+// payload at representative spots (full JSON↔CBOR mirroring is not the
+// point of a container KAT; the fields are).
+func backupSpotChecks(payload *cbor.Map, want map[string]any) error {
+	sv, ok := payload.Get("state_version")
+	if !ok {
+		return errors.New("backup: payload missing state_version")
+	}
+	if n, err := cbor.AsUint(sv); err != nil || n != 1 {
+		return errors.New("backup: payload state_version mismatch")
+	}
+	av, ok := payload.Get("account")
+	if !ok {
+		return errors.New("backup: payload missing account")
+	}
+	am, err := cbor.AsMap(av)
+	if err != nil {
+		return err
+	}
+	idv, _ := am.Get("account_id")
+	aid, err := cbor.AsText(idv)
+	if err != nil {
+		return err
+	}
+	wantAccount, _ := want["account"].(map[string]any)
+	if aid != wantAccount["account_id"] {
+		return errors.New("backup: payload account_id mismatch")
+	}
+	return nil
+}
+
+func verifyBackup(v *BackupVector) error {
+	if v == nil {
+		return errors.New("backup vector missing")
+	}
+	entropy := backupEntropy()
+	if v.Phrase != backupFixturePhrase {
+		return errors.New("backup: phrase does not match the fixture")
+	}
+	if v.Entropy != hex.EncodeToString(entropy) {
+		return errors.New("backup: entropy does not match the fixture")
+	}
+	if err := backupSpotChecks(mustOpen(v.ContainerSeed, entropy), v.Payload); err != nil {
+		return err
+	}
+	if err := backupSpotChecks(mustOpen(v.ContainerPassphrase, []byte(backupPassphrase)), v.Payload); err != nil {
+		return err
+	}
+	// Negatives: wrong secrets and a tampered header byte.
+	if _, err := backupOpen(v.ContainerSeed, bytes.Repeat([]byte{1}, 32)); err == nil {
+		return errors.New("backup: wrong seed must fail")
+	}
+	if _, err := backupOpen(v.ContainerPassphrase, []byte("nope")); err == nil {
+		return errors.New("backup: wrong passphrase must fail")
+	}
+	raw, _ := hex.DecodeString(v.ContainerSeed)
+	raw[6] ^= 0x01
+	if _, err := backupOpen(hex.EncodeToString(raw), entropy); err == nil {
+		return errors.New("backup: tampered header must fail")
+	}
+	return nil
+}
+
+func mustOpen(containerHex string, secret []byte) *cbor.Map {
+	m, err := backupOpen(containerHex, secret)
+	if err != nil {
+		panic(err)
+	}
+	return m
 }
