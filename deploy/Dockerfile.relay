@@ -1,9 +1,14 @@
 # Stillpost relay. Pure Go (no cgo), so the final image is a static binary.
+# The landing site renders at build time from the pinned protocol submodule
+# (scripts/build-landing.sh) and is embedded — no rendered output is ever
+# committed to the repository.
 FROM golang:1.27 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . ./
+RUN go install github.com/isworking/ssg@v1.0.1
+RUN scripts/build-landing.sh
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/stillpost-server ./cmd/stillpost-server
 
 FROM gcr.io/distroless/static-debian12:nonroot
