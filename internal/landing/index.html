@@ -3,304 +3,218 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stillpost — letters only the recipient can open</title>
-<meta name="description" content="Stillpost is end-to-end encrypted messaging with a postal soul: post-quantum crypto, a relay that can never read a word, and no phone numbers. SPT/1 is its wire protocol — fully specified, cross-checked between implementations.">
+<title>Stillpost — end-to-end encrypted messaging, fully specified</title>
+<meta name="description" content="Stillpost is an end-to-end encrypted messaging system: a formally specified wire protocol with conformance vectors, reference clients, and relays that carry sealed letters and can never read them. Post-quantum cryptography, no phone numbers, self-hostable relays.">
 <meta property="og:title" content="Stillpost — letters only the recipient can open">
-<meta property="og:description" content="End-to-end encrypted messaging with post-quantum crypto and a relay that can never read a word. Fully technical: the SPT/1 protocol, spec'd and cross-checked.">
+<meta property="og:description" content="End-to-end encrypted messaging: a formally specified wire protocol, post-quantum cryptography, no phone numbers, and relays that can never read a word.">
 <meta property="og:url" content="https://stillpost.dev">
 <meta property="og:image" content="https://stillpost.dev/og.png">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://stillpost.dev/og.png">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='none' stroke='%232e7a68' stroke-width='2' stroke-dasharray='2 4' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%232e7a68' stroke-width='1.6'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='none' stroke='%231e66f5' stroke-width='2' stroke-dasharray='2 4' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%231e66f5' stroke-width='1.6'/%3E%3C/svg%3E">
 <style>
+  /* Catppuccin Latte (light) / Mocha (dark) */
   :root {
-    --fog: #eae7dc; --sheet: #f7f5ee; --ink: #1b1f3b; --ink-soft: #2b3058;
-    --graphite: #6a675c; --rule: #d8d4c6; --rule-strong: #b9b4a2;
-    --patina: #2e7a68; --patina-wash: #dcebe5; --wax: #a3243b;
-    --paper: #fdfcf8;
-    --font: 'Schibsted Grotesk', system-ui, sans-serif;
-    --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    --base: #eff1f5; --mantle: #e6e9ef; --crust: #dce0e8;
+    --text: #4c4f69; --subtext1: #5c5f77; --subtext0: #6c6f85;
+    --surface0: #ccd0da; --surface1: #bcc0cc; --surface2: #acb0be;
+    --overlay0: #9ca0b0;
+    --blue: #1e66f5; --sapphire: #209fb5; --teal: #179299; --green: #40a02b;
+    --mauve: #8839ef; --lavender: #7287fd; --red: #d20f39;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --fog: #12152a; --sheet: #191d36; --ink: #e4e6ee; --ink-soft: #c9cde0;
-      --graphite: #959bb2; --rule: #2a2f4d; --rule-strong: #3a4066;
-      --patina: #5cb59f; --patina-wash: #1a3530; --wax: #e0687c; --paper: #191d36;
+      --base: #1e1e2e; --mantle: #181825; --crust: #11111b;
+      --text: #cdd6f4; --subtext1: #bac2de; --subtext0: #a6adc8;
+      --surface0: #313244; --surface1: #45475a; --surface2: #585b70;
+      --overlay0: #6c7086;
+      --blue: #89b4fa; --sapphire: #74c7ec; --teal: #94e2d5; --green: #a6e3a1;
+      --mauve: #cba6f7; --lavender: #b4befe; --red: #f38ba8;
     }
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; background: var(--fog); color: var(--ink);
-    font-family: var(--font); font-size: 16px; line-height: 1.6;
+    margin: 0; background: var(--base); color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px; line-height: 1.65;
     -webkit-font-smoothing: antialiased;
   }
-  .wrap { max-width: 62rem; margin: 0 auto; padding: 0 1.4rem; }
-  header.hero { padding: 4.5rem 0 3rem; position: relative; }
-  .hero-grid { display: flex; gap: 3rem; align-items: flex-start; flex-wrap: wrap; }
-  h1 { font-size: clamp(2.6rem, 7vw, 4.2rem); font-weight: 800; letter-spacing: -0.03em; line-height: 1.02; margin: 0; }
-  .tagline { font-size: 1.35rem; color: var(--ink-soft); margin: 1rem 0 1.6rem; max-width: 34rem; }
-  .tagline b { color: var(--patina); }
-  .cta { display: flex; gap: 0.8rem; flex-wrap: wrap; }
-  .btn { display: inline-block; padding: 0.7rem 1.4rem; border-radius: 999px; font-weight: 700; text-decoration: none; font-size: 1rem; }
-  .btn.primary { background: var(--ink); color: var(--fog); }
-  .btn.primary:hover { background: var(--patina); color: #fff; }
-  .btn.quiet { border: 1.5px solid var(--rule-strong); color: var(--ink); }
-  .btn.quiet:hover { border-color: var(--patina); color: var(--patina); }
-  .stamp { flex: none; width: 190px; height: 190px; margin-top: 0.4rem; }
-  .stripe { height: 12px; background: repeating-linear-gradient(-45deg, var(--wax) 0 14px, var(--sheet) 14px 22px, #3d5a8a 22px 38px, var(--sheet) 38px 46px); }
-  nav.repos { display: flex; gap: 1.2rem; padding: 0.9rem 0; border-bottom: 1px solid var(--rule); font-size: 0.92rem; flex-wrap: wrap; }
-  nav.repos a { color: var(--graphite); text-decoration: none; }
-  nav.repos a:hover { color: var(--patina); }
-  section { padding: 2.8rem 0 0; }
-  h2 { font-size: 1.7rem; font-weight: 750; letter-spacing: -0.015em; margin: 0 0 0.8rem; }
-  h3 { font-size: 1.12rem; font-weight: 700; margin: 1.8rem 0 0.5rem; }
-  p { margin: 0.7rem 0; max-width: 46rem; }
-  p.lede { font-size: 1.12rem; color: var(--ink-soft); }
-  code { font-family: var(--mono); font-size: 0.88em; background: var(--sheet); border: 1px solid var(--rule); border-radius: 5px; padding: 0.08em 0.35em; }
-  pre { background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; padding: 0.9rem 1.1rem; overflow-x: auto; font-size: 0.86rem; line-height: 1.5; }
-  pre code { background: none; border: none; padding: 0; }
-  table { border-collapse: collapse; width: 100%; font-size: 0.93rem; margin: 0.9rem 0; }
-  th { text-align: left; font-weight: 700; border-bottom: 2px solid var(--rule-strong); padding: 0.45rem 0.8rem 0.45rem 0; }
-  td { border-bottom: 1px solid var(--rule); padding: 0.45rem 0.8rem 0.45rem 0; vertical-align: top; }
-  td code, th code { white-space: nowrap; }
-  .figure { background: var(--sheet); border: 1px solid var(--rule); border-radius: 14px; padding: 1.4rem; margin: 1.2rem 0; overflow-x: auto; }
-  .figure figcaption { font-size: 0.88rem; color: var(--graphite); margin-top: 0.8rem; }
-  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(24rem, 1fr)); gap: 1rem; margin-top: 1.2rem; }
-  .card { background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; padding: 1.1rem 1.2rem; display: flex; flex-direction: column; }
-  .card h3 { margin: 0 0 0.4rem; }
-  .card p { font-size: 0.93rem; margin: 0; }
-  .card .lic { font-size: 0.8rem; color: var(--graphite); margin-top: auto; padding-top: 0.5rem; }
-  a { color: var(--patina); }
-  .warn { color: var(--wax); }
-  .muted { color: var(--graphite); }
-  footer { margin-top: 4rem; padding: 1.6rem 0 2.4rem; border-top: 1px solid var(--rule); font-size: 0.9rem; color: var(--graphite); }
-  .daysep { display: flex; align-items: center; gap: 0.9rem; margin: 2.6rem 0 0; }
-  .daysep::before, .daysep::after { content: ''; flex: 1; border-top: 2px dotted var(--rule-strong); }
-  .daysep span { font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em; color: var(--graphite); }
-  @media (max-width: 720px) { .stamp { width: 130px; height: 130px; } }
+  .wrap { max-width: 68rem; margin: 0 auto; padding: 0 1.5rem; }
+  code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.92em; }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { color: var(--sapphire); }
+
+  /* Header */
+  header.site {
+    position: sticky; top: 0; z-index: 10;
+    background: color-mix(in srgb, var(--mantle) 92%, transparent);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--surface0);
+  }
+  header.site .wrap { display: flex; align-items: center; gap: 0.9rem; padding: 0.85rem 1.5rem; }
+  .brand { display: flex; align-items: center; gap: 0.6rem; color: var(--text); font-weight: 700; letter-spacing: 0.02em; }
+  .brand svg { width: 1.55rem; height: 1.55rem; }
+  header.site nav { margin-left: auto; display: flex; gap: 1.3rem; flex-wrap: wrap; }
+  header.site nav a { color: var(--subtext1); font-size: 0.93rem; }
+  header.site nav a:hover { color: var(--blue); }
+
+  /* Hero */
+  .hero { padding: 4.6rem 0 3.4rem; }
+  .hero .kicker {
+    font-size: 0.82rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--overlay0); margin-bottom: 1.1rem;
+  }
+  .hero h1 {
+    font-size: clamp(2rem, 4.6vw, 3.1rem); line-height: 1.14; letter-spacing: -0.015em;
+    margin: 0 0 1.2rem; max-width: 40ch; font-weight: 750;
+  }
+  .hero h1 em { font-style: normal; color: var(--blue); }
+  .hero p.lead { font-size: 1.14rem; color: var(--subtext1); max-width: 56ch; margin: 0 0 1.9rem; }
+  .hero .cta { display: flex; gap: 0.8rem; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 0.62rem 1.25rem; border-radius: 8px;
+    font-weight: 600; font-size: 0.95rem; border: 1px solid transparent;
+  }
+  .btn.primary { background: var(--blue); color: var(--base); }
+  .btn.primary:hover { background: var(--sapphire); color: var(--base); }
+  .btn.ghost { border-color: var(--surface1); color: var(--text); }
+  .btn.ghost:hover { border-color: var(--blue); color: var(--blue); }
+
+  /* Sections */
+  section { padding: 2.6rem 0; border-top: 1px solid var(--surface0); }
+  section:first-of-type { border-top: 0; }
+  h2 { font-size: 1.35rem; margin: 0 0 1rem; letter-spacing: -0.01em; }
+  h2 .no { color: var(--overlay0); font-weight: 500; font-size: 0.85rem; margin-right: 0.6rem; font-family: ui-monospace, Menlo, monospace; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.1rem; }
+  .card {
+    background: var(--mantle); border: 1px solid var(--surface0); border-radius: 10px;
+    padding: 1.15rem 1.25rem;
+  }
+  .card h3 { margin: 0 0 0.4rem; font-size: 0.98rem; color: var(--text); }
+  .card p { margin: 0; color: var(--subtext0); font-size: 0.92rem; }
+  .card .mono { color: var(--teal); font-size: 0.8rem; letter-spacing: 0.04em; }
+
+  /* Facts table */
+  table.facts { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+  table.facts td { padding: 0.55rem 0.9rem 0.55rem 0; border-bottom: 1px solid var(--surface0); vertical-align: top; }
+  table.facts td:first-child { color: var(--subtext0); white-space: nowrap; width: 13rem; }
+  table.facts td:last-child { color: var(--text); }
+
+  /* Footer */
+  footer {
+    border-top: 1px solid var(--surface0); background: var(--mantle);
+    padding: 2rem 0 2.4rem; margin-top: 2rem; color: var(--subtext0); font-size: 0.9rem;
+  }
+  footer .cols { gap: 2.5rem; }
+  footer h4 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--overlay0); margin: 0 0 0.7rem; }
+  footer ul { list-style: none; margin: 0; padding: 0; }
+  footer li { margin: 0.3rem 0; }
+  footer a { color: var(--subtext1); }
+  footer a:hover { color: var(--blue); }
+  .fine { margin-top: 2rem; color: var(--overlay0); font-size: 0.84rem; }
 </style>
 </head>
 <body>
-<div class="stripe"></div>
-<div class="wrap">
 
-<header class="hero">
-  <div class="hero-grid">
-    <div>
-      <h1>Stillpost</h1>
-      <p class="tagline">Letters only the recipient can open. A postal system for messages: <b>post-quantum</b> end-to-end encryption, a relay that holds sealed envelopes and <b>cannot read a word</b>, no phone numbers, no accounts but a key.</p>
-      <div class="cta">
-        <a class="btn primary" href="https://web.stillpost.dev">Open the web client</a>
-        <a class="btn quiet" href="https://github.com/stillpost/protocol/blob/main/SPECIFICATION.md" target="_blank" rel="noopener">Read the protocol</a>
-      </div>
-    </div>
-    <svg class="stamp" viewBox="0 0 200 200" aria-hidden="true">
-      <circle cx="100" cy="100" r="92" fill="none" stroke="var(--patina)" stroke-width="4" stroke-dasharray="2 7" stroke-linecap="round"/>
-      <circle cx="100" cy="100" r="64" fill="none" stroke="var(--patina)" stroke-width="2.5"/>
-      <text x="100" y="93" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-size="17" font-weight="700" fill="var(--patina)" letter-spacing="2.5">STILLPOST</text>
-      <text x="100" y="118" text-anchor="middle" font-family="Schibsted Grotesk, sans-serif" font-size="12" fill="var(--patina)">stillpost.dev</text>
-      <path d="M56 138 q11 -7 22 0 t22 0 t22 0 t22 0" fill="none" stroke="var(--patina)" stroke-width="2"/>
-    </svg>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="/">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="2 3.4" stroke-linecap="round" opacity="0.9"/>
+        <circle cx="16" cy="16" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      </svg>
+      Stillpost
+    </a>
+    <nav>
+      <a href="#protocol">Protocol</a>
+      <a href="#security">Security model</a>
+      <a href="#clients">Clients</a>
+      <a href="#relays">Relays</a>
+      <a href="https://github.com/stillpost">Source</a>
+    </nav>
   </div>
 </header>
 
-<nav class="repos">
-  <a href="https://github.com/stillpost/protocol">github/stillpost/<b>protocol</b> · Apache-2.0</a>
-  <a href="https://github.com/stillpost/relay">github/stillpost/<b>relay</b> · AGPL-3.0</a>
-  <a href="https://github.com/stillpost/client-web">github/stillpost/<b>client-web</b> · Apache-2.0</a>
-</nav>
-
-<section id="what">
-  <h2>What it is</h2>
-  <p class="lede">Stillpost is a messaging system built like a postal service. You write a letter; your device seals it to the recipient's key; a relay holds the sealed envelope until they collect it. The relay stores ciphertext and routing fields — it never sees a plaintext word, a contact list, or a key.</p>
-  <p>There is no phone number and no password. An account <em>is</em> a key pair: a FIPS 203/204 post-quantum key hierarchy held on your devices. Your address is <code>handle@stillpost.dev</code> — portable, relay-scoped, and meaningless without your keys. Devices pair by scanning a code; the account root key never leaves the device that created it.</p>
-  <p>The wire protocol, <strong>SPT/1</strong>, is fully specified and cross-checked: the Rust core and the Go relay must agree on the same test vectors, regenerated and verified on every run of the conformance suite.</p>
-</section>
-
-<div class="daysep"><span>THE PATH OF A LETTER</span></div>
-
-<section id="path">
-  <h2>How a letter travels</h2>
-  <figure class="figure">
-  <svg viewBox="0 0 880 250" style="width:100%;max-width:860px" font-family="Schibsted Grotesk, sans-serif">
-    <defs>
-      <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--graphite)"/></marker>
-    </defs>
-    <!-- sender device -->
-    <rect x="20" y="60" width="170" height="120" rx="12" fill="none" stroke="var(--ink)" stroke-width="2"/>
-    <text x="105" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">Sender device</text>
-    <text x="105" y="115" text-anchor="middle" font-size="12" fill="var(--graphite)">ML-DSA signature</text>
-    <text x="105" y="135" text-anchor="middle" font-size="12" fill="var(--graphite)">ML-KEM seal to</text>
-    <text x="105" y="151" text-anchor="middle" font-size="12" fill="var(--graphite)">one-time prekey</text>
-    <!-- relay -->
-    <rect x="355" y="60" width="170" height="120" rx="12" fill="none" stroke="var(--patina)" stroke-width="2" stroke-dasharray="6 4"/>
-    <text x="440" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="var(--patina)">Relay</text>
-    <text x="440" y="115" text-anchor="middle" font-size="12" fill="var(--graphite)">queues the sealed</text>
-    <text x="440" y="131" text-anchor="middle" font-size="12" fill="var(--graphite)">envelope, per device,</text>
-    <text x="440" y="147" text-anchor="middle" font-size="12" fill="var(--graphite)">7-day TTL</text>
-    <text x="440" y="168" text-anchor="middle" font-size="11" fill="var(--wax)" font-weight="700">cannot open it</text>
-    <!-- recipient -->
-    <rect x="690" y="60" width="170" height="120" rx="12" fill="none" stroke="var(--ink)" stroke-width="2"/>
-    <text x="775" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">Recipient device</text>
-    <text x="775" y="115" text-anchor="middle" font-size="12" fill="var(--graphite)">opens with its own</text>
-    <text x="775" y="131" text-anchor="middle" font-size="12" fill="var(--graphite)">prekey secret, verifies</text>
-    <text x="775" y="147" text-anchor="middle" font-size="12" fill="var(--graphite)">the whole sender chain</text>
-    <!-- arrows -->
-    <line x1="195" y1="120" x2="349" y2="120" stroke="var(--graphite)" stroke-width="1.8" marker-end="url(#arr)"/>
-    <line x1="530" y1="120" x2="684" y2="120" stroke="var(--graphite)" stroke-width="1.8" marker-end="url(#arr)"/>
-    <text x="272" y="108" text-anchor="middle" font-size="11" fill="var(--graphite)">SEND (op 4)</text>
-    <text x="607" y="108" text-anchor="middle" font-size="11" fill="var(--graphite)">FETCH (op 5) + ACK (op 6)</text>
-    <!-- safety strip -->
-    <text x="440" y="222" text-anchor="middle" font-size="12.5" fill="var(--ink)">The plaintext exists only inside the two devices. Everything between them is an opaque envelope.</text>
-  </svg>
-  <figcaption>One letter, sealed once per recipient device, carrying a single message ID everywhere — so every copy, direct or mirrored between your own devices, dedupes.</figcaption>
-  </figure>
-  <p>A sender looks the recipient up (<code>LOOKUP</code>, op 2) and receives their bundle: account root key, one manifest per device, and an unused one-time prekey for each. The envelope is sealed to one device's prekey and queued for exactly that device. One-time prekeys are reserved on handout and deleted on first use, so no two letters are sealed to the same secret.</p>
-</section>
-
-<div class="daysep"><span>THE ENVELOPE</span></div>
-
-<section id="envelope">
-  <h2>Anatomy of an envelope</h2>
-  <p>Everything on the wire is a CBOR envelope signed by the sender's device key and encrypted with CMS-style layers. The outer part is readable by the relay — it must be, to route and queue. The inner part is readable by nobody else.</p>
-  <figure class="figure">
-  <svg viewBox="0 0 880 210" style="width:100%;max-width:860px" font-family="Schibsted Grotesk, sans-serif">
-    <rect x="20" y="30" width="840" height="150" rx="12" fill="none" stroke="var(--ink)" stroke-width="2"/>
-    <text x="40" y="58" font-size="14" font-weight="700" fill="var(--ink)">Outer envelope — visible to the relay</text>
-    <g font-size="12.5" fill="var(--graphite)">
-      <text x="40" y="86">class (peer message · call signal)</text>
-      <text x="40" y="108">message_id (128-bit, one per letter)</text>
-      <text x="40" y="130">sender account + device</text>
-      <text x="40" y="152">recipient account + device · created_at · expires_at</text>
-    </g>
-    <rect x="470" y="66" width="370" height="96" rx="9" fill="none" stroke="var(--patina)" stroke-width="2"/>
-    <text x="490" y="92" font-size="13.5" font-weight="700" fill="var(--patina)">CMS layer — visible to the recipient only</text>
-    <g font-size="12.5" fill="var(--graphite)">
-      <text x="490" y="116">ML-KEM-1024 to the recipient's one-time prekey</text>
-      <text x="490" y="138">AES-256-GCM content encryption · AES-KW key wrap</text>
-    </g>
-    <text x="440" y="205" text-anchor="middle" font-size="12.5" fill="var(--ink)">Inside the CMS: a peer message — conversation ID, content type, created_at, text or attachment manifest, reply reference, extension body.</text>
-  </svg>
-  <figcaption>The relay reads only the outer fields. Verification is end-to-end: the recipient checks the sender's root key, the device manifest that vouches for the sending device, and the envelope signature — before decrypting anything.</figcaption>
-  </figure>
-</section>
-
-<div class="daysep"><span>THE CRYPTO</span></div>
-
-<section id="crypto">
-  <h2>What the seals are made of</h2>
-  <p>No RSA, no X25519, no Ed25519 — the primitives are chosen so a quantum computer with enough capacity cannot retroactively open archived letters.</p>
-  <table>
-    <tr><th>Job</th><th>Primitive</th><th>Where</th></tr>
-    <tr><td>Letter confidentiality</td><td><code>ML-KEM-1024</code> (FIPS 203) one-time prekeys</td><td>every peer letter</td></tr>
-    <tr><td>Authenticity, manifests</td><td><code>ML-DSA-87</code> (FIPS 204) device keys</td><td>envelopes, manifests, profiles</td></tr>
-    <tr><td>Content encryption</td><td><code>AES-256-GCM</code>, keys wrapped with AES-KW</td><td>CMS layer, attachment chunks</td></tr>
-    <tr><td>Key derivation</td><td><code>HKDF-SHA-256</code></td><td>call signal keys, sender chains</td></tr>
-    <tr><td>Call media</td><td><code>SFrame</code> (RFC 9605) over WebRTC DTLS-SRTP</td><td>voice and video</td></tr>
-    <tr><td>Human verification</td><td>safety code over both root keys</td><td>contact verification</td></tr>
-  </table>
-  <p>Attachments get a fresh 256-bit file key per file, sealed inside the letter's manifest; the bytes travel in 1 MiB AES-256-GCM chunks the relay stores blindly. Voice and video keys are negotiated inside <code>CALL_SIGNAL</code> envelopes and applied as SFrame transforms, so the media path never carries plaintext frames the relay could decrypt.</p>
-</section>
-
-<div class="daysep"><span>ACCOUNTS AND DEVICES</span></div>
-
-<section id="devices">
-  <h2>One account, many devices, one root</h2>
-  <p>An account is created on one device: that device generates the <strong>account root key</strong> (ML-DSA-87) and it never leaves. Every other device is a leaf, vouched for by a root-signed <em>device manifest</em> — which is what lets the relay verify any single device without ever holding a secret.</p>
-  <figure class="figure">
-  <svg viewBox="0 0 880 190" style="width:100%;max-width:860px" font-family="Schibsted Grotesk, sans-serif">
-    <rect x="330" y="20" width="220" height="52" rx="10" fill="none" stroke="var(--ink)" stroke-width="2"/>
-    <text x="440" y="42" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--ink)">Account root key (ML-DSA-87)</text>
-    <text x="440" y="60" text-anchor="middle" font-size="11.5" fill="var(--graphite)">created once · never leaves the first device</text>
-    <g stroke="var(--graphite)" stroke-width="1.6" fill="none">
-      <path d="M440 72 L180 118"/><path d="M440 72 L440 118"/><path d="M440 72 L700 118"/>
-    </g>
-    <g>
-      <rect x="80" y="118" width="200" height="46" rx="9" fill="none" stroke="var(--patina)" stroke-width="1.8"/>
-      <text x="180" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)">Phone — device manifest</text>
-      <text x="180" y="155" text-anchor="middle" font-size="11" fill="var(--graphite)">signed by the root</text>
-      <rect x="340" y="118" width="200" height="46" rx="9" fill="none" stroke="var(--patina)" stroke-width="1.8"/>
-      <text x="440" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)">Laptop — device manifest</text>
-      <text x="440" y="155" text-anchor="middle" font-size="11" fill="var(--graphite)">signed by the root</text>
-      <rect x="600" y="118" width="200" height="46" rx="9" fill="none" stroke="var(--patina)" stroke-width="1.8"/>
-      <text x="700" y="138" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)">Tablet — device manifest</text>
-      <text x="700" y="155" text-anchor="middle" font-size="11" fill="var(--graphite)">signed by the root</text>
-    </g>
-    <text x="440" y="182" text-anchor="middle" font-size="12" fill="var(--ink)">Pairing moves the account keys to a new device sealed to that device's own keys — ops 16–20 — never over the relay in the clear.</text>
-  </svg>
-  <figcaption>Devices pair with a short code or QR: the new device publishes a beacon, the approving device deposits the sealed account keys, and the root signs the new device's manifest. Revoking a device is one signed operation.</figcaption>
-  </figure>
-  <p>Devices of one account keep each other current over <em>mirror</em> letters: sent-mail state, read state, and — for a freshly paired device — a backfill of history. Mirrors ride the same sealed-letter path and carry no conversation ID of their own.</p>
-</section>
-
-<div class="daysep"><span>THE RELAY'S SIDE</span></div>
-
-<section id="relay">
-  <h2>What the relay actually does</h2>
-  <div class="cols">
-    <div class="card"><h3>Queue</h3><p>Per-device queues with a 7-day retention, per-sender quotas, and immediate delivery to connected devices. A letter is deleted the moment its recipient acknowledges it.</p></div>
-    <div class="card"><h3>Directory</h3><p>Username → key bundle, with one-time prekeys reserved on handout. Profiles and avatars are published, signed, and served blind.</p></div>
-    <div class="card"><h3>Wake-ups</h3><p>Web push with no content: a ping says only that mail is waiting. The page syncs and fetches; the push service learns nothing else.</p></div>
-    <div class="card"><h3>Calls</h3><p>STUN and TURN for media path discovery. Signalling rides <code>CALL_SIGNAL</code> envelopes; media is peer-to-peer where possible, TURN-relayed where not, SFrame-encrypted either way.</p></div>
-  </div>
-</section>
-
-<div class="daysep"><span>ON THE WIRE</span></div>
-
-<section id="ops">
-  <h2>SPT/1 control operations</h2>
-  <p>One authenticated <code>POST /v1/control</code> endpoint carries every operation; <code>GET /v1/stream</code> is the WebSocket wake-up channel. Operation codes 1–63 are the base profile; 64 and up are the extension registry (groups live there).</p>
-  <table>
-    <tr><th>Op</th><th>Name</th><th>Purpose</th></tr>
-    <tr><td><code>1</code></td><td>REGISTER</td><td>create an account: root key, first device, initial prekeys</td></tr>
-    <tr><td><code>2</code></td><td>LOOKUP</td><td>resolve an address to a verified key bundle</td></tr>
-    <tr><td><code>3</code></td><td>PREKEY_UPLOAD</td><td>publish one-time prekeys for a device</td></tr>
-    <tr><td><code>4</code></td><td>SEND</td><td>submit sealed envelopes (peer letters, call signals)</td></tr>
-    <tr><td><code>5</code></td><td>FETCH</td><td>drain this device's queue</td></tr>
-    <tr><td><code>6</code></td><td>ACK</td><td>acknowledge and delete fetched letters</td></tr>
-    <tr><td><code>7</code></td><td>HANDLE_CHECK</td><td>probe whether a handle is taken</td></tr>
-    <tr><td><code>11</code></td><td>SUBSCRIBE</td><td>attach the wake-up stream (stream only)</td></tr>
-    <tr><td><code>12–13</code></td><td>TRANSFER_PUT / GET</td><td>store and fetch encrypted attachment chunks</td></tr>
-    <tr><td><code>14</code></td><td>ICE_SERVERS</td><td>short-lived STUN/TURN credentials</td></tr>
-    <tr><td><code>15</code></td><td>PUSH_REGISTER</td><td>register a web-push subscription for this device</td></tr>
-    <tr><td><code>16–20</code></td><td>PAIRING_* / DEVICE_ADD</td><td>beacon, deposit, respond; add or revoke a device</td></tr>
-    <tr><td><code>64+</code></td><td>extensions</td><td>groups and future registered extensions</td></tr>
-  </table>
-  <p>Groups (extension 1) encrypt to sender chains: each sender rotates a sender key, state travels as extension content types 64 and 65, and membership changes are signed chain events — no group key ever sits in the relay.</p>
-</section>
-
-<div class="daysep"><span>THE CODE</span></div>
-
-<section id="repos">
-  <h2>Three repositories, one system</h2>
-  <div class="cols">
-    <div class="card">
-      <h3><a href="https://github.com/stillpost/protocol">stillpost/protocol</a></h3>
-      <p>The Rust core: CBOR, COSE, CMS, envelopes, prekeys, groups, calls, pairing. Library code with no network and no storage — the single implementation of everything that must not drift. Ships as WebAssembly for the browser.</p>
-      <p class="lic">Apache-2.0 · Rust · <code>cargo test</code> against the shared vectors</p>
-    </div>
-    <div class="card">
-      <h3><a href="https://github.com/stillpost/relay">stillpost/relay</a></h3>
-      <p>The Go server: per-device queues, directory, attachment transfer, web push, TURN. Holds ciphertext, routing fields, and public keys — and nothing else. Self-hostable with one binary and a volume.</p>
-      <p class="lic">AGPL-3.0 · Go · <code>go test ./...</code></p>
-    </div>
-    <div class="card">
-      <h3><a href="https://github.com/stillpost/client-web">stillpost/client-web</a></h3>
-      <p>The Svelte web client: vault, sync, calls, attachments, installable as a PWA. Keys and plaintext never leave the device except as ciphertext; the service worker holds no secrets.</p>
-      <p class="lic">Apache-2.0 · TypeScript · <a href="https://web.stillpost.dev">web.stillpost.dev</a></p>
+<main>
+  <div class="hero wrap">
+    <div class="kicker">End-to-end encrypted messaging</div>
+    <h1>Letters only the recipient can <em>open</em>.</h1>
+    <p class="lead">Stillpost is an encrypted messaging system built around a formally specified wire protocol, reference clients, and relays that carry sealed correspondence and can never read it. Accounts are cryptographic keys, not phone numbers; relays are infrastructure anyone can operate.</p>
+    <div class="cta">
+      <a class="btn primary" href="/spec/">Read the specification</a>
+      <a class="btn ghost" href="https://web.stillpost.dev">Open the web client</a>
+      <a class="btn ghost" href="https://github.com/stillpost">Source code</a>
     </div>
   </div>
-  <h3>Self-host the relay</h3>
-  <pre><code>go build ./cmd/stillpost-server
-./stillpost-server -addr :8443 -base-url=https://relay.example.com -data /var/lib/stillpost</pre></code>
-  <p>The specification in the protocol repository is the contract: any implementation that passes the conformance vectors speaks SPT/1, and the licence terms keep it that way — Apache for clients and the core, AGPL for anyone running a modified relay as a service.</p>
-</section>
+
+  <div class="wrap">
+    <section id="protocol">
+      <h2><span class="no">01</span>The protocol</h2>
+      <p>The wire protocol, <span class="mono">SPT/1</span>, is published as a complete normative specification — cryptographic profile, envelope formats, relay behaviour, and conformance vectors that independent implementations are held to. The specification text is rendered from the protocol repository, which is the single source of truth.</p>
+      <table class="facts">
+        <tr><td>Current version</td><td><span class="mono">SPT/1</span> — specification 1.0, working normative baseline · <a href="/spec/v1/">read it</a></td></tr>
+        <tr><td>Versioning</td><td>Major versions are separate protocols on separate endpoint namespaces (<span class="mono">/v1</span>, <span class="mono">/v2</span>, …); minor versions are strictly additive and negotiated through relay capabilities.</td></tr>
+        <tr><td>Interoperability</td><td>Independent implementations exchange sealed letters through independent relays; conformance fixtures are generated and cross-checked between them.</td></tr>
+        <tr><td>Cryptographic profile</td><td>Post-quantum signatures and KEMs; account root keys sign device manifests, profiles, and envelopes; sealed attachments; SFrame-protected calls (RFC 9605).</td></tr>
+      </table>
+    </section>
+
+    <section id="security">
+      <h2><span class="no">02</span>Security model</h2>
+      <div class="cols">
+        <div class="card"><h3>Identity is a key</h3><p>An account is its root key. Devices are signed manifests under it. Nothing depends on a phone number, an email address, or a platform account.</p></div>
+        <div class="card"><h3>Relays stay blind</h3><p>A relay verifies transport, routes sealed envelopes, and holds them in queues. It cannot decrypt peer content, and metadata stays minimal by design.</p></div>
+        <div class="card"><h3>Forward secrecy per letter</h3><p>Every peer letter is sealed to a one-time prekey of the recipient device; consumption is single-use and replenished automatically.</p></div>
+        <div class="card"><h3>Verification, not trust</h3><p>Safety codes bind to root keys, never to relays. Move between relays, add devices, change providers — verification never needs redoing.</p></div>
+      </div>
+    </section>
+
+    <section id="clients">
+      <h2><span class="no">03</span>Clients</h2>
+      <div class="cols">
+        <div class="card"><h3>Web</h3><p>Full client in the browser: letters, attachments, groups, calls, voice notes. Runs entirely client-side over WebAssembly.<br><a href="https://web.stillpost.dev">web.stillpost.dev</a></p></div>
+        <div class="card"><h3>macOS</h3><p>Native client on the shared Rust core: the same protocol, calls, groups, and attachments with a desktop interface.<br><a href="https://github.com/stillpost/client-macos">client-macos</a></p></div>
+        <div class="card"><h3>Further ports</h3><p>Android, iOS, Windows, terminal, and Linux clients are planned on the same core, in that order of priority.</p></div>
+      </div>
+    </section>
+
+    <section id="relays">
+      <h2><span class="no">04</span>Relays</h2>
+      <p>A relay is a small Go service: it holds sealed letters until their recipients collect them, serves account infrastructure such as contact bundles and wake-ups, and can never read a letter it carries. The page you are reading is served by one.</p>
+      <table class="facts">
+        <tr><td>Self-hosting</td><td>Run your own on any host: <a href="https://github.com/stillpost/relay">github.com/stillpost/relay</a></td></tr>
+        <tr><td>Choice of relay</td><td>Clients hold accounts on the relays they choose; the relay is an operational decision, not a trust decision.</td></tr>
+      </table>
+    </section>
+  </div>
+</main>
 
 <footer>
-  <div>Stillpost · open source under the Apache License 2.0 · <a href="https://web.stillpost.dev">web.stillpost.dev</a> · this relay serves its letters at <code>handle@stillpost.dev</code></div>
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <h4>Stillpost</h4>
+        <ul>
+          <li><a href="https://web.stillpost.dev">Web client</a></li>
+          <li><a href="/spec/">Protocol specifications</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Source</h4>
+        <ul>
+          <li><a href="https://github.com/stillpost/protocol">protocol</a></li>
+          <li><a href="https://github.com/stillpost/relay">relay</a></li>
+          <li><a href="https://github.com/stillpost/client-core">client-core</a></li>
+          <li><a href="https://github.com/stillpost/client-web">client-web</a></li>
+          <li><a href="https://github.com/stillpost/client-macos">client-macos</a></li>
+        </ul>
+      </div>
+    </div>
+    <p class="fine">© The Stillpost Authors. Open protocol, open source.</p>
+  </div>
 </footer>
-</div>
+
 </body>
 </html>

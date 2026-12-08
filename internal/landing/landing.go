@@ -1,12 +1,20 @@
-// Package landing serves the relay's public pages: a technical overview of
-// Stillpost and SPT/1 for anyone who points a browser at the relay. The
-// API endpoints keep their paths; this is only what answers when a human,
-// not a client, comes knocking.
+// Package landing serves the relay's public pages: a formal overview of
+// Stillpost and the published protocol specifications for anyone who points
+// a browser at the relay. The API endpoints keep their paths; this is only
+// what answers when a human, not a client, comes knocking.
+//
+// The specification pages under /spec/ are rendered by scripts/build-landing.sh
+// (github.com/isworking/ssg) from the protocol repository — the single source
+// of truth — and embedded here at build time. ssg writes three formats per
+// page (HTML, Markdown, plain text); the handler negotiates on Accept so
+// browsers get HTML, text/markdown clients get Markdown, and curl gets text.
 package landing
 
 import (
-	_ "embed"
+	"embed"
 	"net/http"
+	"path"
+	"strings"
 )
 
 //go:embed index.html
@@ -14,6 +22,9 @@ var index []byte
 
 //go:embed og.png
 var og []byte
+
+//go:embed all:spec
+var specFiles embed.FS
 
 // Install registers the landing routes on the mux. GET /{$} matches only
 // the bare root, so API paths and unknown paths behave as before.
@@ -28,4 +39,65 @@ func Install(mux *http.ServeMux) {
 		w.Header().Set("Cache-Control", "public, max-age=86400")
 		_, _ = w.Write(og)
 	})
+	mux.HandleFunc("GET /spec", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/spec/", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET /spec/", serveSpec)
+}
+
+// negotiateFormat picks the rendering a client asked for. ssg publishes the
+// same page as index.html, index.md and index.txt; the Accept header decides.
+func negotiateFormat(accept string) (ext, contentType string) {
+	switch {
+	case strings.Contains(accept, "text/markdown"):
+		return ".md", "text/markdown; charset=utf-8"
+	case strings.Contains(accept, "text/html"):
+		return ".html", "text/html; charset=utf-8"
+	default:
+		// curl, feed fetchers and anything non-specific get plain text.
+		return ".txt", "text/plain; charset=utf-8"
+	}
+}
+
+// serveSpec serves /spec/<page> from the embedded site output, honouring
+// Accept-based content negotiation and direct extension requests.
+func serveSpec(w http.ResponseWriter, r *http.Request) {
+	p := strings.TrimPrefix(r.URL.Path, "/spec/")
+	// A trailing slash or directory-style URL means the page's index.
+	isDir := p == "" || strings.HasSuffix(p, "/")
+	p = strings.Trim(p, "/")
+	if isDir || p == "" {
+		p = path.Join(p, "index")
+	}
+	// An extension-less URL is negotiated (HTML / Markdown / plain text);
+	// an explicit extension is served directly from the known set.
+	ext := path.Ext(p)
+	if ext == "" {
+		ext, _ = negotiateFormat(r.Header.Get("Accept"))
+		p += ext
+	}
+	var contentType string
+	switch ext {
+	case ".html":
+		contentType = "text/html; charset=utf-8"
+	case ".md":
+		contentType = "text/markdown; charset=utf-8"
+	case ".txt":
+		contentType = "text/plain; charset=utf-8"
+	case ".css":
+		contentType = "text/css; charset=utf-8"
+	case ".xml":
+		contentType = "application/xml; charset=utf-8"
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	b, err := specFiles.ReadFile("spec/" + p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(b)
 }
