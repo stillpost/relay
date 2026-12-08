@@ -96,6 +96,11 @@ type Config struct {
 
 	RateMax    int
 	RateWindow time.Duration
+	// LookupMax caps contact-bundle lookups per TARGET account per window:
+	// every lookup reserves one prekey on each of the target's devices, so
+	// an attacker hammering one victim would otherwise drain its prekey
+	// pool from any number of addresses. 0 keeps the default (20).
+	LookupMax int
 	// TrustProxyIP makes the rate limiter key on the Fly-Client-IP header
 	// supplied by Fly's TLS-terminating proxy instead of RemoteAddr (the
 	// proxy itself). Only set this when running behind that proxy.
@@ -175,6 +180,9 @@ func (c *Config) fill() {
 	if c.CtlMax == 0 {
 		c.CtlMax = 180
 	}
+	if c.LookupMax == 0 {
+		c.LookupMax = 20
+	}
 	if c.RateWindow == 0 {
 		c.RateWindow = time.Minute
 	}
@@ -189,6 +197,8 @@ type Server struct {
 	limiter *ipLimiter
 	devLmt  *ipLimiter
 	sendLmt *ipLimiter
+	// lookupLmt keys on the target account, not the client address.
+	lookupLmt *ipLimiter
 	ownHost string // authority (host[:port]) of this relay's base URL
 	hub     *hub
 	// pairMu serialises DEVICE_ADD so the account manifest epoch advances
@@ -199,7 +209,7 @@ type Server struct {
 // New builds the server handler.
 func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 	cfg.fill()
-	s := &Server{cfg: cfg, st: st, keys: keys, limiter: newIPLimiter(cfg.RateMax, cfg.RateWindow), devLmt: newIPLimiter(cfg.CtlMax, cfg.RateWindow), sendLmt: newIPLimiter(cfg.SendMax, cfg.RateWindow), hub: newHub()}
+	s := &Server{cfg: cfg, st: st, keys: keys, limiter: newIPLimiter(cfg.RateMax, cfg.RateWindow), devLmt: newIPLimiter(cfg.CtlMax, cfg.RateWindow), sendLmt: newIPLimiter(cfg.SendMax, cfg.RateWindow), lookupLmt: newIPLimiter(cfg.LookupMax, cfg.RateWindow), hub: newHub()}
 	if u, err := url.Parse(cfg.BaseURL); err == nil && u.Host != "" {
 		s.ownHost = u.Host
 	}
@@ -999,6 +1009,19 @@ func (s *Server) handleLookup(req *request, body *cbor.Map, now time.Time) (uint
 	if err != nil {
 		return protocol.StatusAccountNotFound, nil
 	}
+	// Every lookup reserves one prekey per target device; the per-address
+	// limiter cannot see that cost, so lookups are additionally capped per
+	// target account. Without this, one attacker could drain a victim's
+	// prekey pool from many addresses at once and leave it unable to
+	// receive letters or call offers.
+	if !s.lookupLmt.allow("a:"+hex.EncodeToString(acct.ID), now) {
+		return protocol.StatusRateLimited, nil
+	}
+	// Reservations are deliberately never reclaimed on a timeout: clients
+	// seal from cached bundles hours after the lookup, so handing the same
+	// prekey to a second sender could silently drop the first sender's
+	// letter. Stale reserved rows expire with their prekeys (§13.1); the
+	// real exhaustion fix is the last-resort prekey, queued for SPT/1.1.
 	return s.lookupBundle(acct, now)
 }
 

@@ -51,6 +51,7 @@ func main() {
 		pushSubj     = flag.String("push-subject", "", "VAPID contact for push (mailto:..., default: postmaster@<-rp-id>)")
 		quota        = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
 		maxTTL       = flag.Duration("transfer-max-ttl", 168*time.Hour, "cap on requested attachment retention; the spec allows the 7-day queue window (168h)")
+		lookupMax    = flag.Int("lookup-max", 0, "contact-bundle lookups per target account per minute; 0 keeps the default (20)")
 		rateMax      = flag.Int("rate-max", 0, "requests per IP per minute; 0 keeps the default (240)")
 		trustProxyIP = flag.Bool("trust-proxy-ip", false, "key rate limiting on the Fly-Client-IP header (set when running behind Fly's TLS-terminating proxy)")
 		ctlMax       = flag.Int("ctl-max", 0, "expensive control ops per device per minute; 0 keeps the default (180)")
@@ -140,6 +141,7 @@ func main() {
 	if *rateMax > 0 {
 		cfg.RateMax = *rateMax
 		cfg.TrustProxyIP = *trustProxyIP
+		cfg.LookupMax = *lookupMax
 	}
 	if *ctlMax > 0 {
 		cfg.CtlMax = *ctlMax
