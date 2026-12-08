@@ -13,17 +13,18 @@ say so.
 
 ## In development
 
-| Client | Platform | Source |
+| Client | Platform | Status |
 |---|---|---|
-| Android | Native (Kotlin) | [client-android](https://github.com/stillpost/client-android) |
-| Terminal | Rust / ratatui | [client-tui](https://github.com/stillpost/client-tui) |
-| Linux (GTK4) | Native | [client-linux-gtk4](https://github.com/stillpost/client-linux-gtk4) |
-| Linux (Iced) | Native (Rust) | [client-linux-iced](https://github.com/stillpost/client-linux-iced) |
-| Linux (Qt 6) | Native | [client-linux-qt6](https://github.com/stillpost/client-linux-qt6) |
-| iOS | Native (Swift) | [client-ios](https://github.com/stillpost/client-ios) |
-| Windows | WinUI 3 | [client-windows](https://github.com/stillpost/client-windows) |
+| Android | Native (Kotlin) | _Coming soon_ |
+| Terminal | Rust / ratatui | _Coming soon_ |
+| Linux (GTK4) | Native | _Coming soon_ |
+| Linux (Iced) | Native (Rust) | _Coming soon_ |
+| Linux (Qt 6) | Native | _Coming soon_ |
+| iOS | Native (Swift) | _Coming soon_ |
+| Windows | WinUI 3 | _Coming soon_ |
 
-Ports arrive in the order above as they reach release quality. The shared
-core, the protocol crate, and the conformance vectors they all build against
-live in [client-core](https://github.com/stillpost/client-core) and
+Ports arrive in the order above as they reach release quality; their
+repositories open with the releases. The shared core, the protocol crate,
+and the conformance vectors they all build against live in
+[client-core](https://github.com/stillpost/client-core) and
 [protocol](https://github.com/stillpost/protocol).
