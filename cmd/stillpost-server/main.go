@@ -57,6 +57,7 @@ func main() {
 		ctlMax       = flag.Int("ctl-max", 0, "expensive control ops per device per minute; 0 keeps the default (180)")
 		sendMax      = flag.Int("send-max", 0, "peer envelopes per device per minute; 0 keeps the default (1200)")
 		caps         = flag.String("capabilities", "", "optional relay services advertised in the descriptor, comma-separated codes, e.g. 1 (empty = none)")
+		landingURL   = flag.String("landing-url", "", "where the static landing site lives (protocol repository); human-facing paths redirect there (empty = serve nothing at /)")
 		turnListen   = flag.String("turn-listen", "", "UDP host:port for STUN/TURN (default: the listen address); on Fly.io use fly-global-services:3478")
 		turnBind     = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
 		turnPorts    = flag.String("turn-ports", "", "UDP port range for relayed media, e.g. 50000-50100 (default: any)")
@@ -146,6 +147,7 @@ func main() {
 	// them whenever the default limit was kept, leaving production keyed
 	// on the proxy address instead of the client.
 	cfg.TrustProxyIP = *trustProxyIP
+	cfg.LandingURL = *landingURL
 	cfg.LookupMax = *lookupMax
 	if *ctlMax > 0 {
 		cfg.CtlMax = *ctlMax
