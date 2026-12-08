@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stillpost Protocol — SPT/1.1 Specification</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='10 94 324 324'%3E%3Cstyle%3E:root%7Bcolor:%234c4f69%7D@media(prefers-color-scheme:dark)%7B:root%7Bcolor:%23cdd6f4%7D%7D%3C/style%3E%3Ccircle cx='172' cy='256' r='154' fill='none' stroke='currentColor' stroke-width='8' stroke-linecap='round' stroke-dasharray='0.5 17' opacity='0.85'/%3E%3Ccircle cx='172' cy='256' r='138' fill='none' stroke='currentColor' stroke-width='6' stroke-linecap='round' stroke-dasharray='0.5 21' opacity='0.5'/%3E%3Ccircle cx='172' cy='256' r='116' fill='none' stroke='currentColor' stroke-width='30'/%3E%3Ccircle cx='172' cy='256' r='80' fill='none' stroke='currentColor' stroke-width='10' opacity='0.55'/%3E%3Ccircle cx='172' cy='256' r='34' fill='%23179299'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/spec/style.css">
+</head>
+<body>
+<header class="site-head">
+  <div class="wrap head-wrap">
+    <a class="brand" href="/">Stillpost</a>
+    <span class="crumb">Protocol specification</span>
+    <nav>
+      <a href="/spec/">All versions</a>
+      <a href="https://web.stillpost.dev">Web client</a>
+      <a href="https://github.com/stillpost">Source</a>
+    </nav>
+  </div>
+</header>
+<nav class="toc"><div class="toc-inner"><h2>Contents</h2><ul>
+<li><a href="#abstract">Abstract</a></li>
+<li><a href="#1-conventions-and-terminology">1. Conventions and terminology</a>
+<ul>
+<li><a href="#11-terms">1.1 Terms</a></li>
+<li><a href="#12-relationship-to-the-frozen-10-text">1.2 Relationship to the frozen 1.0 text</a></li>
+<li><a href="#13-section-status">1.3 Section status</a></li>
+</ul>
+</li>
+<li><a href="#2-capability-framework">2. Capability framework</a>
+<ul>
+<li><a href="#21-capability-codes">2.1 Capability codes</a></li>
+<li><a href="#22-advertisement-rules">2.2 Advertisement rules</a></li>
+<li><a href="#23-client-rules">2.3 Client rules</a></li>
+<li><a href="#24-conformance-vectors">2.4 Conformance vectors</a></li>
+</ul>
+</li>
+<li><a href="#3-client-upgrade-and-migration-contract">3. Client upgrade and migration contract</a>
+<ul>
+<li><a href="#31-vault-state-version">3.1 Vault state version</a></li>
+<li><a href="#32-the-container-is-the-only-road">3.2 The container is the only road</a></li>
+<li><a href="#33-downgrade-and-forward-format-refusal">3.3 Downgrade and forward-format refusal</a></li>
+<li><a href="#34-update-notices">3.4 Update notices</a></li>
+</ul>
+</li>
+<li><a href="#4-spt-012-backup-and-recovery">4. SPT-012 backup and recovery</a>
+<ul>
+<li><a href="#41-recovery-phrase">4.1 Recovery phrase</a></li>
+<li><a href="#42-container-envelope">4.2 Container envelope</a></li>
+<li><a href="#43-header">4.3 Header</a></li>
+<li><a href="#44-aead-and-key-derivation">4.4 AEAD and key derivation</a></li>
+<li><a href="#45-plaintext-payload">4.5 Plaintext payload</a></li>
+<li><a href="#46-restore-semantics">4.6 Restore semantics</a></li>
+<li><a href="#47-size-budget">4.7 Size budget</a></li>
+<li><a href="#48-conformance-vectors">4.8 Conformance vectors</a></li>
+</ul>
+</li>
+<li><a href="#5-device-revocation">5. Device revocation</a></li>
+<li><a href="#6-manifest-refresh">6. Manifest refresh</a></li>
+<li><a href="#7-last-resort-delivery">7. Last-resort delivery</a></li>
+<li><a href="#8-note-to-self-sync">8. Note-to-Self sync</a></li>
+<li><a href="#9-primary-relay">9. Primary relay</a></li>
+<li><a href="#10-metadata-padding">10. Metadata padding</a></li>
+<li><a href="#11-registry-debt-cleanup">11. Registry debt cleanup</a></li>
+<li><a href="#12-additive-relay-services">12. Additive relay services</a></li>
+<li><a href="#appendix-a--normative-registries-spt11-additions">Appendix A — Normative registries (SPT/1.1 additions)</a>
+<ul>
+<li><a href="#a1-capability-codes-descriptor-label-12">A.1 Capability codes (descriptor label 12)</a></li>
+<li><a href="#a2-backup-container-constants-4">A.2 Backup container constants (§4)</a></li>
+<li><a href="#a3-recovery-phrase-wordlist-41">A.3 Recovery-phrase wordlist (§4.1)</a></li>
+<li><a href="#a4-reserved-registries">A.4 Reserved registries</a></li>
+</ul>
+</li>
+</ul>
+</div></nav>
+<main>
+<h1 id="stillpost-protocol--specification-11">Stillpost Protocol — Specification 1.1</h1>
+<p><strong>Protocol name:</strong> Stillpost Protocol<br />
+<strong>Protocol identifier:</strong> <code>SPT/1</code> (minor version 1.1)<br />
+<strong>Specification series:</strong> <code>SPT-001</code> through <code>SPT-018</code>, continued<br />
+<strong>Version:</strong> 1.1<br />
+<strong>Status:</strong> Draft 1.1<br />
+<strong>Date:</strong> 8 December 2026</p>
+<p>This document is the SPT/1.1 continuation specification. It is <strong>strictly
+additive</strong> on top of the frozen SPT/1 specification (&quot;Frozen 1.0&quot;, 8 December
+2026): every wire element 1.0 defines stays exactly as frozen, the <code>/v1</code>
+endpoints stay, the descriptor stays version 1, and <code>SPECIFICATION.md</code> itself
+is not modified except by errata that do not change how any released value is
+parsed (§30.4 of the frozen text). The authoritative normative registries for
+1.1 additions live in Appendix A of this document.</p>
+<hr />
+<h2 id="abstract">Abstract</h2>
+<p>Stillpost Protocol 1.1 extends the frozen SPT/1 specification with the
+continuation module agreed at the 1.0 freeze: the capability framework on
+descriptor label 12, the SPT-012 encrypted backup container and recovery
+phrase, device revocation, manifest refresh, last-resort delivery,
+Note-to-Self sync, the primary-relay designation, metadata-padding hooks, and
+additive relay services (delivery-stream resume, quota visibility,
+Retry-After).</p>
+<p>Nothing in 1.1 changes how any 1.0 value is parsed. A 1.0 client
+interoperates with a 1.1 relay, and a 1.1 client degrades gracefully against
+a 1.0 relay: capabilities it does not recognise are ignored, operations it
+does not know are refused by the relay, and every 1.1 service that old
+clients cannot use falls back to the 1.0 behaviour.</p>
+<p>This specification is wire-normative where it defines bytes and
+client-behaviour normative where it says so. Each section carries its own
+status (Draft, Frozen, or Reserved); no section may be implemented before it
+reads Frozen and its conformance vectors exist — the §30.4 discipline of the
+frozen text, applied per section.</p>
+<h2 id="1-conventions-and-terminology">1. Conventions and terminology</h2>
+<h3 id="11-terms">1.1 Terms</h3>
+<p>Terms follow §1.1 of the frozen text. This document adds:</p>
+<ul>
+<li><strong>Backup container.</strong> The SPT-012 encrypted envelope (§4) that carries a
+vault snapshot between clients and across protocol versions.</li>
+<li><strong>Recovery phrase.</strong> The human-readable transcription of the account-root
+seed (§4.1); the phrase and the seed are the same secret in two forms.</li>
+<li><strong>State ladder.</strong> The per-client integer <code>state_version</code> (§3.1) that
+governs silent in-app vault migration.</li>
+</ul>
+<h3 id="12-relationship-to-the-frozen-10-text">1.2 Relationship to the frozen 1.0 text</h3>
+<p>The frozen text reserved module homes that this document completes. Nothing
+in the frozen text changes meaning; the mapping is:</p>
+<table>
+<thead>
+<tr>
+<th>Frozen section</th>
+<th>Completed by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§13.3 (exhaustion, last-resort reserved)</td>
+<td>§7 of this document</td>
+</tr>
+<tr>
+<td>§17.2 (revocation flows deferred)</td>
+<td>§5 of this document</td>
+</tr>
+<tr>
+<td>§18 (SPT-012 marked 1.1)</td>
+<td>§4 of this document</td>
+</tr>
+<tr>
+<td>C.6 (capability codes: none assigned)</td>
+<td>§2 and Appendix A.1</td>
+</tr>
+</tbody>
+</table>
+<h3 id="13-section-status">1.3 Section status</h3>
+<table>
+<thead>
+<tr>
+<th>§</th>
+<th>Module</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2</td>
+<td>Capability framework</td>
+<td>Draft</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Client upgrade and migration contract</td>
+<td>Draft</td>
+</tr>
+<tr>
+<td>4</td>
+<td>SPT-012 backup and recovery</td>
+<td>Draft</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Device revocation</td>
+<td>Reserved</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Manifest refresh</td>
+<td>Reserved</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Last-resort delivery</td>
+<td>Reserved</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Note-to-Self sync</td>
+<td>Reserved</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Primary relay</td>
+<td>Reserved</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Metadata padding</td>
+<td>Reserved</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Registry debt cleanup</td>
+<td>Reserved</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Additive relay services</td>
+<td>Reserved</td>
+</tr>
+</tbody>
+</table>
+<p>A section marked <em>Reserved</em> is agreed scope whose text has not been written.
+It MUST NOT be implemented before it reads Draft and its conformance vectors
+are registered. A section marked <em>Frozen</em> is complete: text, vectors, and
+client behaviour are fixed for the 1.1 freeze.</p>
+<h2 id="2-capability-framework">2. Capability framework</h2>
+<p>SPT/1.0 froze descriptor label 12 (capabilities) with no codes assigned and
+reserved code 1. This section activates the framework.</p>
+<h3 id="21-capability-codes">2.1 Capability codes</h3>
+<p>The following codes are assigned on descriptor label 12. Codes are never
+reused; a retired code remains reserved forever.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Name</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>NOTE_TO_SELF_SYNC</code></td>
+<td>The relay offers the Note-to-Self sync service (§8).</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>DEVICE_REVOCATION</code></td>
+<td>The relay enforces device revocation (§5): it accepts root-signed manifest updates, rejects routing to revoked devices, and honours the re-registration epoch tombstone.</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>PRIMARY_RELAY</code></td>
+<td>The relay accepts and honours the primary-relay designation (§9).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="22-advertisement-rules">2.2 Advertisement rules</h3>
+<ul>
+<li>A relay MUST advertise a capability code <strong>only when the corresponding
+service is fully deployed on that relay</strong>. Advertising a code whose
+service is absent or partial is a specification violation.</li>
+<li>A relay SHOULD include label 12 once it offers any service from this
+specification; an absent or empty label 12 means &quot;no optional
+capabilities&quot;, exactly as frozen.</li>
+<li>Capabilities are a property of one relay and one descriptor. A relay's
+descriptor refresh MAY change the advertised set; clients MUST re-read
+capabilities on every descriptor refresh.</li>
+</ul>
+<h3 id="23-client-rules">2.3 Client rules</h3>
+<ul>
+<li>A client MUST ignore capability codes it does not implement (restated
+from frozen C.6).</li>
+<li>A client MUST NOT use a service from §4–§9 of this specification against
+a relay that does not advertise the corresponding code. There is no
+fallback: the feature is unavailable on that relay.</li>
+<li><strong>Exception:</strong> the additive relay services of §12 (stream resume, quota
+visibility, Retry-After) carry no capability code. Clients MAY probe them
+and MUST fall back to the 1.0 behaviour when a relay rejects them.</li>
+<li>When a previously advertised code disappears from a refreshed descriptor,
+the client MUST stop using the corresponding service and treat its local
+state for that service as dormant, not deleted.</li>
+</ul>
+<h3 id="24-conformance-vectors">2.4 Conformance vectors</h3>
+<p>Registered in both reference repositories and synced by the conformance
+script: (a) a descriptor carrying label 12 with codes <code>[1, 2, 3]</code>, decoded
+identically by the reference implementations; (b) a descriptor carrying
+unknown codes, decoded with the unknown codes carried and ignored; (c) the
+frozen descriptor vector covers the absent-label case.</p>
+<h2 id="3-client-upgrade-and-migration-contract">3. Client upgrade and migration contract</h2>
+<p>This section is client-behaviour normative text; it defines no wire bytes.
+Its purpose is to make the 1.0 → 1.1 → Candida upgrade road deterministic
+before any Boletus client code ships.</p>
+<h3 id="31-vault-state-version">3.1 Vault state version</h3>
+<ul>
+<li>Each client keeps an internal integer <code>state_version</code> in its local vault
+storage, starting at the value its 1.0 release wrote (clients that
+predate the field read as <code>state_version = 0</code> and migrate on first open).</li>
+<li>Upgrades that do not change the vault's <em>format</em> are silent and local:
+the client applies tested <code>v(n) → v(n+1)</code> migrations on open. These
+migrations never touch the network and are always reversible by the
+previous release's reader (a client MUST be able to write storage the
+immediately previous release of the same client can still read, so a
+downgrade-by-reinstall does not strand data).</li>
+</ul>
+<h3 id="32-the-container-is-the-only-road">3.2 The container is the only road</h3>
+<ul>
+<li>Between different clients (web ↔ macOS) and between protocol versions
+(1.0 ↔ 1.1, 1.1 ↔ Candida), migration happens <strong>only</strong> through the
+SPT-012 encrypted container (§4). Clients MUST NOT read, import, or
+convert another client's or another version's raw vault storage, and
+MUST NOT grow per-client converters.</li>
+<li>When a client release changes the vault <em>format</em> (not just the state
+ladder), the release notes and in-app update notice say so, and existing
+installs migrate by the restore-from-backup flow of §4. This is a
+deliberate product tradeoff: one honest, tested road instead of many
+silent ones.</li>
+</ul>
+<h3 id="33-downgrade-and-forward-format-refusal">3.3 Downgrade and forward-format refusal</h3>
+<ul>
+<li>A client MUST refuse to open a vault whose <code>state_version</code> is newer than
+it supports, with a clear message directing the user to update the app.
+It MUST NOT silently reinterpret or downgrade newer storage.</li>
+<li>A client MUST refuse to open a container whose format version is newer
+than it supports (§4.3), with the same clarity.</li>
+</ul>
+<h3 id="34-update-notices">3.4 Update notices</h3>
+<p>How a client learns that an update exists is a product concern (app-store
+or distribution channel), not a protocol one; no wire operation is defined
+for it in 1.1. Clients SHOULD surface protocol-relevant updates (&quot;this
+relay now offers services your client cannot use&quot;) when a descriptor
+advertises capability codes the client does not implement, phrased as an
+update suggestion, never as an error.</p>
+<h2 id="4-spt-012-backup-and-recovery">4. SPT-012 backup and recovery</h2>
+<p>The encrypted backup container is the single migration artifact of SPT/1.1
+(§3.2): user-facing backup export, device-to-device restore, and
+cross-version migration (1.0 → 1.1 → Candida) all travel through it. The
+same byte envelope serves all three: as a file the user exports, and as
+the Note-to-Self sync payload (§8) that gives single-device users a real
+recovery path.</p>
+<p><strong>Honesty framing (Appendix A discipline of the frozen text).</strong> The
+container protects confidentiality of its contents against someone who
+obtains the bytes but not the phrase or passphrase. It does not protect
+against a compromised device while logged in, and the sync copy lives on
+the relay under the account's Note-to-Self slot (ciphertext only; the
+relay cannot open it).</p>
+<h3 id="41-recovery-phrase">4.1 Recovery phrase</h3>
+<ul>
+<li>The recovery phrase is the human-readable transcription of the
+account-root ML-DSA-87 seed (32 octets, FIPS 204). The phrase and the
+seed are the same secret in two representations; the phrase is never
+stored by any client.</li>
+<li><strong>Words:</strong> 24 words from the registered English wordlist (2048 words,
+11 bits each). 24 × 11 = 264 bits = 256 bits of entropy + 8-bit
+checksum. A shorter phrase would restore a weaker identity than the
+original account and is not permitted.</li>
+<li><strong>Checksum:</strong> the first 8 bits of SHA-256 over the 32-octet entropy,
+folded into the bits of the last word (the BIP-39 arrangement). A single
+mistyped word is detected with probability 255/256.</li>
+<li><strong>Wordlist:</strong> the BIP-39 English list, vendored verbatim into the
+protocol repository (<code>src/wordlist/bip39_english.txt</code>) with its license
+and credit note; implementations MUST NOT fetch a wordlist at runtime.
+Registered in Appendix A.3.</li>
+<li><strong>Parsing:</strong> input is case-insensitive, whitespace-separated; exactly 24
+words; the checksum MUST verify before any key derivation.</li>
+<li><strong>No stretching step.</strong> Unlike BIP-39's usual mnemonic-to-seed treatment,
+the phrase here maps one-to-one onto the root seed: the entropy IS the
+key material, so no PBKDF2 stretching step exists between phrase and
+seed.</li>
+<li><strong>Generation:</strong> new accounts draw 256 bits from the CSPRNG at creation
+and derive the root seed from them; existing 1.0 accounts derive their
+phrase from the root seed their vault already holds, shown once with a
+confirm-by-reentry step. Both directions are the same math and MUST be
+covered by vectors.</li>
+</ul>
+<h3 id="42-container-envelope">4.2 Container envelope</h3>
+<p>A container is: the four ASCII octets <code>SPBC</code>, immediately followed by one
+deterministic-CBOR map (the header), immediately followed by the AEAD
+ciphertext of §4.4. Header and ciphertext are byte-contiguous; there is no
+framing or padding between them. The envelope is byte-identical whether it
+is exported as a file or stored in Note-to-Self.</p>
+<h3 id="43-header">4.3 Header</h3>
+<p>The header is a plaintext, canonical-CBOR map:</p>
+<table>
+<thead>
+<tr>
+<th>Label</th>
+<th>Name</th>
+<th>Type</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>fmt</code></td>
+<td>uint</td>
+<td>Container format version; <code>1</code> for this document</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>profile</code></td>
+<td>uint</td>
+<td><code>1</code> = seed-derived, <code>2</code> = passphrase-derived (§4.4)</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>kdf</code></td>
+<td>map</td>
+<td><code>{0: id (uint), 1: m_kib (uint, argon2id only), 2: t (argon2id only), 3: p (argon2id only)}</code>; id <code>1</code> = Argon2id, id <code>2</code> = HKDF-SHA-256</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>salt</code></td>
+<td>bytes</td>
+<td>16 random octets, fresh on every container write</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>nonce</code></td>
+<td>bytes</td>
+<td>12 random octets, fresh on every container write</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>aead</code></td>
+<td>uint</td>
+<td><code>1</code> = AES-256-GCM</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>created</code></td>
+<td>uint</td>
+<td>Unix seconds of the write; informational, never trusted for freshness</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>gen</code></td>
+<td>uint</td>
+<td>Optional; the Note-to-Self sync generation this copy belongs to (§8). Absent in file exports</td>
+</tr>
+</tbody>
+</table>
+<p>Labels 0–6 are required. Receivers MUST reject a container whose magic
+differs, whose header does not decode canonically, or whose <code>fmt</code> they do
+not support (§3.3: loud refusal, never reinterpretation).</p>
+<h3 id="44-aead-and-key-derivation">4.4 AEAD and key derivation</h3>
+<ul>
+<li><strong>CEK:</strong>
+<ul>
+<li><strong>Profile 1 (seed-derived).</strong> The container holds no secret beyond
+what the phrase already unlocks, so no password-hardening work is
+spent: <code>CEK = HKDF-SHA-256(ikm = 32-octet root seed, salt = header salt, info = &quot;Stillpost SPT/1.1 container seed-profile&quot;, L = 32)</code>.
+The header carries <code>kdf = {0: 2}</code>. Argon2id exists to slow brute force
+against low-entropy secrets; applying it to a 256-bit seed buys
+nothing and costs seconds on every open.</li>
+<li><strong>Profile 2 (passphrase-derived).</strong> For exported files. The passphrase
+is a weaker, human-chosen secret and is hardened accordingly:
+<code>CEK = HKDF-SHA-256(ikm = Argon2id(passphrase, salt, m = 65536 KiB, t = 3, p = 1, L = 32), salt = header salt, info = &quot;Stillpost SPT/1.1 container passphrase-profile&quot;, L = 32)</code>. The header carries
+<code>kdf = {0: 1, 1: 65536, 2: 3, 3: 1}</code>. The passphrase profile MUST NOT
+be represented as equivalent in strength to the phrase (the frozen
+text's recovery-secret clause); clients say &quot;backup passphrase&quot;, never
+&quot;recovery phrase&quot;, for it.</li>
+</ul>
+</li>
+<li><strong>Sealing:</strong> <code>ciphertext = AES-256-GCM(CEK, nonce, plaintext of §4.5, aad = &quot;SPBC&quot; ‖ encoded header)</code>. The magic and the full header are bound
+as associated data; any header tampering fails the tag.</li>
+<li>A receiver MUST reject an Argon2id header whose declared parameters fall
+below the profile floors: a container that under-derives its key was not
+built by a conforming implementation.</li>
+<li>Decryption failure is reported as &quot;wrong passphrase&quot; or &quot;wrong account&quot;
+per profile, with no distinction between a corrupted and a wrong-key
+container.</li>
+</ul>
+<h3 id="45-plaintext-payload">4.5 Plaintext payload</h3>
+<p>One canonical-CBOR map. <strong>Keys are text throughout</strong> (this is a
+client-side document, not a wire registry); <strong>byte-shaped values
+(account IDs, root SPKIs, server IDs) are lowercase-hex text</strong>; booleans
+are uint <code>0</code>/<code>1</code>, the wire's own convention:</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Type</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>state_version</code></td>
+<td>uint</td>
+<td>The §3.1 ladder value this snapshot represents</td>
+</tr>
+<tr>
+<td><code>account</code></td>
+<td>map</td>
+<td><code>{account_id (hex, 48 octets), root_spki (hex, 44), manifest_epoch (uint, optional)}</code>. The root seed is NOT in the container — the phrase is its carrier</td>
+</tr>
+<tr>
+<td><code>contacts</code></td>
+<td>array</td>
+<td>One map per contact: <code>{account_id (hex, 48), root_spki (hex, 44), addresses (map: relay host text → username text), nickname (text, optional), verified (uint 0/1, optional, default 0), blocked (uint 0/1, optional, default 0)}</code></td>
+</tr>
+<tr>
+<td><code>settings</code></td>
+<td>map</td>
+<td>Text keys → text or uint values. Keys are namespaced; receivers MUST ignore keys they do not know</td>
+</tr>
+<tr>
+<td><code>conversations_meta</code></td>
+<td>array</td>
+<td><code>{address (text), kind (uint: 1 peer, 2 group), ttl (uint, optional), pinned (uint 0/1, optional), last_read (uint, optional)}</code> — minimal metadata only</td>
+</tr>
+<tr>
+<td><code>groups</code></td>
+<td>array</td>
+<td>Group <strong>metadata</strong> for re-joining: <code>{group_id (hex, 48), name (text), created_at (uint), members (array of {account_id (hex, 48), host (text), username (text), role (uint)})}</code></td>
+</tr>
+<tr>
+<td><code>sync_state</code></td>
+<td>array, optional</td>
+<td>One map per relay: <code>{server_id (hex, 16), generation (uint), last_upload (uint)}</code> (§8 bookkeeping)</td>
+</tr>
+</tbody>
+</table>
+<p>Keys <code>state_version</code> through <code>groups</code> are required; <code>sync_state</code> is
+optional.</p>
+<h3 id="46-restore-semantics">4.6 Restore semantics</h3>
+<ul>
+<li>A restore reconstructs the local vault from the container and then
+behaves like a <strong>new device of the existing account</strong>: it generates its
+own long-term device keypairs, prekey pool, and last-resort key (§7);
+nothing per-device crosses the container. Prekey secrets and group
+chain keys are never in the container.</li>
+<li>Because the phrase yields the root seed, the restoring device holds
+account-root authority: it may sign its own manifest update (§5) and
+re-register on a relay that lost the account, subject to the epoch
+tombstone (§5).</li>
+<li>Group chain keys do not survive restore. The restored device joins
+group cryptography through the group protocol's own flow for new
+devices of an existing member; the container carries enough metadata
+(§4.5, <code>groups</code>) for the client to show and re-enter its groups. The
+group-device re-keying flow is specified with the group slices and is a
+<strong>known open item</strong> for Slices 2 and 3.</li>
+<li>A restore MUST NOT silently merge into an existing non-empty vault: the
+client asks (replace / merge-and-keep-mine / cancel), and says plainly
+what each does.</li>
+</ul>
+<h3 id="47-size-budget">4.7 Size budget</h3>
+<ul>
+<li>The container MUST be ≤ 512 KiB total (the Note-to-Self <code>SYNC_PUT</code> cap;
+file exports use the same bound). A builder that cannot fit the payload
+MUST refuse with a clear error naming what does not fit; it MUST NOT
+silently trim contacts or settings.</li>
+<li>Excluded by design: message history, attachment content, per-device
+prekey secrets, group chain keys, call state.</li>
+</ul>
+<h3 id="48-conformance-vectors">4.8 Conformance vectors</h3>
+<p>Registered in both reference repositories and synced by the conformance
+script:</p>
+<ol>
+<li><strong>Phrase round-trip:</strong> a fixed 32-octet entropy → the exact 24-word
+phrase → back to the identical seed; the fixture phrase for entropy
+<code>0xAB</code>-repeated-32 is a pinned constant carried identically on both
+sides; plus a checksum-failure negative.</li>
+<li><strong>Container KAT:</strong> fixed salt, nonce, and key inputs → byte-identical
+envelope bytes in both implementations (profile 1 and profile 2).</li>
+<li><strong>Restore decode:</strong> the KAT containers decode to the recorded payload
+values in both implementations.</li>
+<li><strong>Negatives:</strong> wrong seed, wrong passphrase, tampered header byte
+(AAD failure), truncated ciphertext.</li>
+</ol>
+<h2 id="5-device-revocation">5. Device revocation</h2>
+<p>Reserved for Slice 2. Agreed design (recorded in the discussion ledger): a
+new operation <code>MANIFEST_UPDATE</code> (op 22) carrying the complete root-signed
+manifest; relay-side epoch tombstone surviving account deletion; queued
+letters to a revoked device are dropped; pull-based contact propagation.</p>
+<h2 id="6-manifest-refresh">6. Manifest refresh</h2>
+<p>Reserved for Slice 2. Agreed design: refresh rides <code>MANIFEST_UPDATE</code>
+(epoch+1, no status changes); the relay accepts refresh regardless of the
+current manifest's expiry; a new status <code>MANIFEST_EXPIRED</code> gates everything
+else on a lapsed manifest; clients refresh at &lt;50% remaining validity or
+≥24 h before expiry; the frozen &quot;7 d RECOMMENDED&quot; value is untouched.</p>
+<h2 id="7-last-resort-delivery">7. Last-resort delivery</h2>
+<p>Reserved for Slice 2. Agreed design: a separate flagged reusable ML-KEM-1024
+prekey per device, relay-gated to pool-empty only, rate-capped per target,
+disclosed by an additive peer label, rotated at 24 h or 100 reuses; the
+frozen no-static-fallback rule is amended in this document's text to name
+the flagged rotating prekey as the sole disclosed exception.</p>
+<h2 id="8-note-to-self-sync">8. Note-to-Self sync</h2>
+<p>Reserved for Slice 3. Agreed scope: <code>SYNC_PUT</code>/<code>SYNC_GET</code>, 16 generations,
+512 KiB, capability code 1; the SPT-012 container is stored in the
+account's own slot (§4).</p>
+<h2 id="9-primary-relay">9. Primary relay</h2>
+<p>Reserved for Slice 4. Capability code 3.</p>
+<h2 id="10-metadata-padding">10. Metadata padding</h2>
+<p>Reserved for Slice 5. Agreed design: letter-body padding inside the CMS
+encryption and last-chunk padding for attachments, one published bucket
+ladder (~1.4× steps), always-on with no user toggle; timing and cover
+traffic explicitly out of 1.1.</p>
+<h2 id="11-registry-debt-cleanup">11. Registry debt cleanup</h2>
+<p>Reserved for Slice 6. Retired codes formally marked; capability framework
+registration completed.</p>
+<h2 id="12-additive-relay-services">12. Additive relay services</h2>
+<p>Reserved for Slice 6. Agreed design: stream resume tokens (stateless HMAC,
+10-minute TTL, degrade-never-error), op 23 <code>QUOTA_GET</code> (<code>{0: used_bytes, 1: quota_bytes}</code>), and the optional <code>retry_after_seconds</code> field on
+<code>RATE_LIMITED</code> (client-clamped to ≤ 300 s). No capability codes; clients
+probe and fall back.</p>
+<h2 id="appendix-a--normative-registries-spt11-additions">Appendix A — Normative registries (SPT/1.1 additions)</h2>
+<p>Frozen values live here when their section freezes; Draft entries carry the
+status of their section.</p>
+<h3 id="a1-capability-codes-descriptor-label-12">A.1 Capability codes (descriptor label 12)</h3>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Name</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>NOTE_TO_SELF_SYNC</code></td>
+<td>Reserved in frozen C.6; assigned by §2 (Draft)</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>DEVICE_REVOCATION</code></td>
+<td>Draft</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>PRIMARY_RELAY</code></td>
+<td>Draft</td>
+</tr>
+<tr>
+<td>≥4</td>
+<td>(unassigned)</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<h3 id="a2-backup-container-constants-4">A.2 Backup container constants (§4)</h3>
+<table>
+<thead>
+<tr>
+<th>Constant</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Magic</td>
+<td><code>SPBC</code> (4 ASCII octets)</td>
+</tr>
+<tr>
+<td>Container format version</td>
+<td>1</td>
+</tr>
+<tr>
+<td>Key profiles</td>
+<td>1 = seed-derived, 2 = passphrase-derived</td>
+</tr>
+<tr>
+<td>KDF identifiers</td>
+<td>1 = Argon2id, 2 = HKDF-SHA-256</td>
+</tr>
+<tr>
+<td>AEAD identifier</td>
+<td>1 = AES-256-GCM</td>
+</tr>
+<tr>
+<td>Salt length</td>
+<td>16 octets</td>
+</tr>
+<tr>
+<td>Nonce length</td>
+<td>12 octets</td>
+</tr>
+<tr>
+<td>Argon2id parameters (passphrase profile)</td>
+<td>m = 65536 KiB, t = 3, p = 1, output 32 octets</td>
+</tr>
+<tr>
+<td>Phrase words</td>
+<td>24 (256-bit entropy + 8-bit checksum)</td>
+</tr>
+<tr>
+<td>Size cap</td>
+<td>512 KiB</td>
+</tr>
+</tbody>
+</table>
+<h3 id="a3-recovery-phrase-wordlist-41">A.3 Recovery-phrase wordlist (§4.1)</h3>
+<ul>
+<li>List: BIP-39 English, 2048 words, vendored at
+<code>src/wordlist/bip39_english.txt</code> in the protocol repository (MIT per the
+BIP 39 document; credit the Bitcoin BIP-39 authors).</li>
+<li>Fixture phrase for entropy <code>0xAB</code>-repeated-32 (pinned conformance
+constant, both implementations): <code>produce front turtle firm rival still push install produce front turtle firm rival still push install produce front turtle firm rival still push infant</code>.</li>
+</ul>
+<h3 id="a4-reserved-registries">A.4 Reserved registries</h3>
+<p>Operations (22 <code>MANIFEST_UPDATE</code>, 23 <code>QUOTA_GET</code>), status code
+<code>MANIFEST_EXPIRED</code>, the last-resort disclosure label, the last-resort
+prekey-record flag, and the stream-resume labels register here as their
+sections freeze. Codes are never reused.</p>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <p>Stillpost — letters only the recipient can open. The normative text above is rendered from the protocol repository at <a href="https://github.com/stillpost/protocol">github.com/stillpost/protocol</a>, the single source of truth.</p>
+  </div>
+</footer>
+</body>
+</html>

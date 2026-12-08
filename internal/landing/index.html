@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stillpost — the private messenger that proves it in public</title>
+<meta name="description" content="Stillpost is an end-to-end encrypted messaging system: a fully specified wire protocol with conformance vectors, reference clients, and relays that carry sealed letters and can never read them. Post-quantum cryptography, no phone numbers, self-hostable relays.">
+<meta property="og:title" content="Stillpost — the private messenger that proves it in public">
+<meta property="og:description" content="End-to-end encrypted messaging: a fully specified wire protocol, post-quantum cryptography, no phone numbers, and relays that can never read a word.">
+<meta property="og:url" content="https://stillpost.dev">
+<meta property="og:image" content="https://stillpost.dev/og.png">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://stillpost.dev/og.png">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='10 94 324 324'%3E%3Cstyle%3E:root%7Bcolor:%234c4f69%7D@media(prefers-color-scheme:dark)%7B:root%7Bcolor:%23cdd6f4%7D%7D%3C/style%3E%3Ccircle cx='172' cy='256' r='154' fill='none' stroke='currentColor' stroke-width='8' stroke-linecap='round' stroke-dasharray='0.5 17' opacity='0.85'/%3E%3Ccircle cx='172' cy='256' r='138' fill='none' stroke='currentColor' stroke-width='6' stroke-linecap='round' stroke-dasharray='0.5 21' opacity='0.5'/%3E%3Ccircle cx='172' cy='256' r='116' fill='none' stroke='currentColor' stroke-width='30'/%3E%3Ccircle cx='172' cy='256' r='80' fill='none' stroke='currentColor' stroke-width='10' opacity='0.55'/%3E%3Ccircle cx='172' cy='256' r='34' fill='%23179299'/%3E%3C/svg%3E">
+<style>
+  /* Catppuccin Latte (light) / Mocha (dark) */
+  :root {
+    --base: #eff1f5; --mantle: #e6e9ef; --crust: #dce0e8;
+    --text: #4c4f69; --subtext1: #5c5f77; --subtext0: #6c6f85;
+    --surface0: #ccd0da; --surface1: #bcc0cc; --surface2: #acb0be;
+    --overlay0: #9ca0b0;
+    --blue: #1e66f5; --sapphire: #209fb5; --teal: #179299; --green: #40a02b;
+    --mauve: #8839ef; --lavender: #7287fd; --red: #d20f39;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --base: #1e1e2e; --mantle: #181825; --crust: #11111b;
+      --text: #cdd6f4; --subtext1: #bac2de; --subtext0: #a6adc8;
+      --surface0: #313244; --surface1: #45475a; --surface2: #585b70;
+      --overlay0: #6c7086;
+      --blue: #89b4fa; --sapphire: #74c7ec; --teal: #94e2d5; --green: #a6e3a1;
+      --mauve: #cba6f7; --lavender: #b4befe; --red: #f38ba8;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--base); color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px; line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 68rem; margin: 0 auto; padding: 0 1.5rem; }
+  code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.92em; }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { color: var(--sapphire); }
+
+  /* Header */
+  header.site {
+    position: sticky; top: 0; z-index: 10;
+    background: color-mix(in srgb, var(--mantle) 92%, transparent);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--surface0);
+  }
+  header.site .wrap { display: flex; align-items: center; gap: 0.9rem; padding: 0.85rem 1.5rem; }
+  .brand { display: flex; align-items: center; gap: 0.6rem; color: var(--text); font-weight: 700; letter-spacing: 0.02em; }
+  .brand svg { width: 1.55rem; height: 1.55rem; }
+  header.site nav { margin-left: auto; display: flex; gap: 1.3rem; flex-wrap: wrap; }
+  header.site nav a { color: var(--subtext1); font-size: 0.93rem; }
+  header.site nav a:hover { color: var(--blue); }
+
+  /* Hero */
+  .hero { padding: 4.6rem 0 3.4rem; }
+  .hero .kicker {
+    font-size: 0.82rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--overlay0); margin-bottom: 1.1rem;
+  }
+  .hero h1 {
+    font-size: clamp(2rem, 4.6vw, 3.1rem); line-height: 1.14; letter-spacing: -0.015em;
+    margin: 0 0 1.2rem; max-width: 40ch; font-weight: 750;
+  }
+  .hero h1 em { font-style: normal; color: var(--blue); }
+  .hero p.lead { font-size: 1.14rem; color: var(--subtext1); max-width: 56ch; margin: 0 0 1.9rem; }
+  .hero .cta { display: flex; gap: 0.8rem; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 0.62rem 1.25rem; border-radius: 8px;
+    font-weight: 600; font-size: 0.95rem; border: 1px solid transparent;
+  }
+  .btn.primary { background: var(--blue); color: var(--base); }
+  .btn.primary:hover { background: var(--sapphire); color: var(--base); }
+  .btn.ghost { border-color: var(--surface1); color: var(--text); }
+  .btn.ghost:hover { border-color: var(--blue); color: var(--blue); }
+
+  /* Sections */
+  section { padding: 2.6rem 0; border-top: 1px solid var(--surface0); }
+  section:first-of-type { border-top: 0; }
+  h2 { font-size: 1.35rem; margin: 0 0 1rem; letter-spacing: -0.01em; }
+  h2 .no { color: var(--overlay0); font-weight: 500; font-size: 0.85rem; margin-right: 0.6rem; font-family: ui-monospace, Menlo, monospace; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.1rem; }
+  .card {
+    background: var(--mantle); border: 1px solid var(--surface0); border-radius: 10px;
+    padding: 1.15rem 1.25rem;
+  }
+  .card h3 { margin: 0 0 0.4rem; font-size: 0.98rem; color: var(--text); }
+  .card p { margin: 0; color: var(--subtext0); font-size: 0.92rem; }
+  .card .mono { color: var(--teal); font-size: 0.8rem; letter-spacing: 0.04em; }
+
+  /* Facts table */
+  table.facts { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+  table.facts td { padding: 0.55rem 0.9rem 0.55rem 0; border-bottom: 1px solid var(--surface0); vertical-align: top; }
+  table.facts td:first-child { color: var(--subtext0); white-space: nowrap; width: 13rem; }
+  table.facts td:last-child { color: var(--text); }
+
+  /* Footer */
+  footer {
+    border-top: 1px solid var(--surface0); background: var(--mantle);
+    padding: 2rem 0 2.4rem; margin-top: 2rem; color: var(--subtext0); font-size: 0.9rem;
+  }
+  footer .cols { gap: 2.5rem; }
+  footer h4 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--overlay0); margin: 0 0 0.7rem; }
+  footer ul { list-style: none; margin: 0; padding: 0; }
+  footer li { margin: 0.3rem 0; }
+  footer a { color: var(--subtext1); }
+  footer a:hover { color: var(--blue); }
+  .fine { margin-top: 2rem; color: var(--overlay0); font-size: 0.84rem; }
+</style>
+</head>
+<body>
+
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="/">
+      <svg viewBox="10 94 324 324" aria-hidden="true">
+        <circle cx="172" cy="256" r="156" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-dasharray="0.5 17" opacity="0.85"/>
+        <circle cx="172" cy="256" r="138" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-dasharray="0.5 21" opacity="0.5"/>
+        <circle cx="172" cy="256" r="114" fill="none" stroke="currentColor" stroke-width="28"/>
+        <circle cx="172" cy="256" r="76" fill="none" stroke="currentColor" stroke-width="10" opacity="0.55"/>
+        <circle cx="172" cy="256" r="32" fill="#179299"/>
+      </svg>
+      Stillpost
+    </a>
+    <nav>
+      <a href="#protocol">Protocol</a>
+      <a href="#security">Security model</a>
+      <a href="/clients/">Clients</a>
+      <a href="#relays">Relays</a>
+      <a href="https://github.com/stillpost">Source</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <div class="kicker">End-to-end encrypted messaging</div>
+    <h1>The private messenger that <em>proves it in public</em>.</h1>
+    <p class="lead">Stillpost is an encrypted messaging system built around a fully specified wire protocol, reference clients, and relays that carry sealed correspondence and can never read it. Accounts are cryptographic keys, not phone numbers; relays are infrastructure anyone can operate.</p>
+    <div class="cta">
+      <a class="btn primary" href="/spec/">Read the specification</a>
+      <a class="btn ghost" href="https://web.stillpost.dev">Open the web client</a>
+      <a class="btn ghost" href="https://github.com/stillpost">Source code</a>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <section id="protocol">
+      <h2><span class="no">01</span>The protocol</h2>
+      <p>The wire protocol, <span class="mono">SPT/1</span>, is published as a complete normative specification — cryptographic profile, envelope formats, relay behaviour, and conformance vectors that independent implementations are held to. The specification text is rendered from the protocol repository, which is the single source of truth.</p>
+      <table class="facts">
+        <tr><td>Current version</td><td><span class="mono">SPT/1</span> — specification 1.0, frozen · <a href="/spec/v1/">read it</a></td></tr>
+        <tr><td>Versioning</td><td>Major versions are separate protocols on separate endpoint namespaces (<span class="mono">/v1</span>, <span class="mono">/v2</span>, …); minor versions are strictly additive and negotiated through relay capabilities.</td></tr>
+        <tr><td>Interoperability</td><td>Independent implementations exchange sealed letters through independent relays; conformance fixtures are generated and cross-checked between them.</td></tr>
+        <tr><td>Cryptographic profile</td><td>Post-quantum signatures and KEMs; account root keys sign device manifests, profiles, and envelopes; sealed attachments; SFrame-protected calls (RFC 9605).</td></tr>
+      </table>
+    </section>
+
+    <section id="security">
+      <h2><span class="no">02</span>Security model</h2>
+      <div class="cols">
+        <div class="card"><h3>Identity is a key</h3><p>An account is its root key. Devices are signed manifests under it. Nothing depends on a phone number, an email address, or a platform account.</p></div>
+        <div class="card"><h3>Relays stay blind</h3><p>A relay verifies transport, routes sealed envelopes, and holds them in queues. It cannot decrypt peer content. It does see who corresponds with whom: encryption hides the letters, not the addressing.</p></div>
+        <div class="card"><h3>Forward secrecy per letter</h3><p>Every peer letter is sealed to a one-time prekey of the recipient device; consumption is single-use and replenished automatically.</p></div>
+        <div class="card"><h3>Verification, not trust</h3><p>Safety codes bind to root keys, never to relays. Move between relays, add devices, change providers — verification never needs redoing.</p></div>
+      </div>
+    </section>
+
+    <section id="clients">
+      <h2><span class="no">03</span>Clients</h2>
+      <p>Every client is a thin interface over one shared Rust core, held to the same behaviour by a shared conformance suite. The web client and the macOS app are live today; Android, iOS, Windows, a terminal client, and three Linux ports are in development.</p>
+      <p><a href="/clients/">See all clients and their status →</a></p>
+    </section>
+
+    <section id="relays">
+      <h2><span class="no">04</span>Relays</h2>
+      <p>A relay is a small Go service: it holds sealed letters until their recipients collect them, serves account infrastructure such as contact bundles and wake-ups, and can never read a letter it carries. The page you are reading is served by one.</p>
+      <table class="facts">
+        <tr><td>Self-hosting</td><td>Run your own on any host: <a href="https://github.com/stillpost/relay">github.com/stillpost/relay</a></td></tr>
+        <tr><td>Choice of relay</td><td>Clients hold accounts on the relays they choose; the relay is an operational decision, not a trust decision.</td></tr>
+      </table>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <h4>Stillpost</h4>
+        <ul>
+          <li><a href="https://web.stillpost.dev">Web client</a></li>
+          <li><a href="/spec/">Protocol specifications</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Source</h4>
+        <ul>
+          <li><a href="https://github.com/stillpost/protocol">protocol</a></li>
+          <li><a href="https://github.com/stillpost/relay">relay</a></li>
+          <li><a href="https://github.com/stillpost/client-core">client-core</a></li>
+          <li><a href="https://github.com/stillpost/client-web">client-web</a></li>
+          <li><a href="https://github.com/stillpost/client-macos">client-macos</a></li>
+        </ul>
+      </div>
+    </div>
+    <p class="fine">© The Stillpost Authors. Letters only the recipient can open — open protocol, open source.</p>
+  </div>
+</footer>
+
+</body>
+</html>
