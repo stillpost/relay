@@ -55,7 +55,6 @@ import (
 	"stillpost/server/internal/cryptox"
 	"stillpost/server/internal/envelope"
 	"stillpost/server/internal/identity"
-	"stillpost/server/internal/landing"
 	"stillpost/server/internal/protocol"
 	"stillpost/server/internal/serverkeys"
 	"stillpost/server/internal/store"
@@ -105,6 +104,10 @@ type Config struct {
 	// supplied by Fly's TLS-terminating proxy instead of RemoteAddr (the
 	// proxy itself). Only set this when running behind that proxy.
 	TrustProxyIP bool
+	// LandingURL is where the static landing site (overview and published
+	// specifications, built from the protocol repository) lives. When set,
+	// human-facing paths redirect there; empty serves nothing at /.
+	LandingURL string
 	// Per-device caps the IP limiter cannot express: it counts requests,
 	// but one SEND request may fan out hundreds of envelopes.
 	SendMax int // peer envelopes per device per window
@@ -214,7 +217,25 @@ func New(cfg Config, st store.Store, keys *serverkeys.Keys) *Server {
 		s.ownHost = u.Host
 	}
 	mux := http.NewServeMux()
-	landing.Install(mux)
+	// The landing pages (overview, published specifications) live in the
+	// protocol repository and are served as a static site; a human pointing
+	// a browser at a relay is redirected there. API paths are untouched.
+	if cfg.LandingURL != "" {
+		base := strings.TrimSuffix(cfg.LandingURL, "/")
+		redirect := func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, base+r.URL.Path, http.StatusFound)
+		}
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, base+"/", http.StatusFound)
+		})
+		mux.HandleFunc("GET /spec", redirect)
+		mux.HandleFunc("GET /spec/", redirect)
+		mux.HandleFunc("GET /clients", redirect)
+		mux.HandleFunc("GET /clients/", redirect)
+		mux.HandleFunc("GET /privacy", redirect)
+		mux.HandleFunc("GET /privacy/", redirect)
+		mux.HandleFunc("GET /og.png", redirect)
+	}
 	mux.HandleFunc("GET /v1/descriptor", s.handleDescriptor)
 	// Bootstrap alias: a client that does not yet know which major version
 	// a relay speaks fetches the descriptor from the unversioned path first,
