@@ -1523,7 +1523,7 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>Use the exact cryptographic and encoding profile.</li>
 <li>Sign and encrypt all application-level requests and responses.</li>
 <li>Validate server descriptors, certificates, manifests, and contact fingerprints.</li>
-<li>Refuse stale or revoked device state.</li>
+<li>Refuse stale device state, and reject devices whose manifest status reads revoked (the revocation flows that publish such state are the SPT/1.1 continuation of §17.2; the status and epoch fields this rule reads are already in the 1.0 wire).</li>
 <li>Use recipient one-time prekeys for peer messages and fail closed on exhaustion.</li>
 <li>Encrypt attachment chunks before upload.</li>
 <li>Verify each peer envelope before decryption or presentation.</li>
@@ -1548,7 +1548,7 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>Avoid plaintext message, attachment, call, and secret logging.</li>
 </ul>
 <h3 id="253-interoperability-conformance">25.3 Interoperability conformance</h3>
-<p>Two implementations are interoperable only if they produce and consume identical deterministic-CBOR, CMS DER, and COSE_Sign1 fixtures; agree on identity and certificate validation; and exchange messages, attachments, acknowledgements, and federation operations without implementation-specific exceptions.</p>
+<p>Two implementations are interoperable only if they produce and consume identical deterministic-CBOR, CMS DER, and COSE_Sign1 fixtures; agree on identity and certificate validation; and exchange messages, attachments, and acknowledgements without implementation-specific exceptions. Federation operations are reserved for a future registered extension (§30.3) and are not part of this profile's interoperability requirement.</p>
 <h2 id="26-test-vector-and-acceptance-suite">26. Test-vector and acceptance suite</h2>
 <p>The reference test suite MUST include at least:</p>
 <ol>
@@ -1558,7 +1558,7 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>COSE_Sign1 with the registered ML-DSA-87 algorithm and the exact <code>SPT/1</code> protected headers and external AAD.</li>
 <li>Deterministic-CBOR encoding vectors, including map ordering and malformed/non-deterministic encodings.</li>
 <li>Account-root fingerprint and account ID vectors.</li>
-<li>Device certificate, manifest, epoch, and revocation vectors.</li>
+<li>Device certificate, manifest, and epoch vectors, including manifest status and epoch-field structure vectors (the revocation flows that exercise them are deferred per §17.2).</li>
 <li>Contact verification and root-key-change vectors.</li>
 <li>Registration and handle-probe request and response framing vectors.</li>
 <li>Prekey reservation races, exhaustion, expiry, consumption, and deletion vectors.</li>
@@ -1582,8 +1582,8 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>Confirm the message is deleted from the queue after valid acknowledgement or expiry.</li>
 <li>Send and receive encrypted attachments and voice messages.</li>
 <li>Establish a call through a TURN relay and verify SFrame media cannot be decrypted by the relay.</li>
-<li>Add a second device, synchronise account authority securely, and revoke one device.</li>
-<li>Confirm the revoked device receives no new messages.</li>
+<li>Add a second device and synchronise account authority securely across the account's relays.</li>
+<li>Delete an account and confirm its queue and presence are cleared, then re-register on trusted hardware (the accepted 1.0 mitigation for a compromised device, §17.2).</li>
 <li>Migrate an account to a new relay without changing account ID or existing device keys.</li>
 <li>Register the same account-root on two relays and exchange messages with a relay's users through the account held on that relay.</li>
 <li>Restore an account from an encrypted backup using the recovery secret.</li>
@@ -2562,8 +2562,8 @@ the labels of §12.1. Its content type (label 1) is one of:</p>
 </tr>
 <tr>
 <td>66</td>
-<td>ext-1 <code>GROUP_CALL</code></td>
-<td>§32.1 (registered extension)</td>
+<td>ext-1 <code>GROUP_TEXT</code></td>
+<td>§32.1.2 (registered extension)</td>
 </tr>
 </tbody>
 </table>
@@ -2579,7 +2579,7 @@ the labels of §12.1. Its content type (label 1) is one of:</p>
 <tbody>
 <tr>
 <td>0</td>
-<td>conversation ID (16)</td>
+<td>conversation ID (48)</td>
 <td>always</td>
 </tr>
 <tr>
@@ -2614,7 +2614,7 @@ the labels of §12.1. Its content type (label 1) is one of:</p>
 </tr>
 <tr>
 <td>7</td>
-<td>sender account ID (16)</td>
+<td>sender account ID (48)</td>
 <td>SHOULD always be present</td>
 </tr>
 <tr>
@@ -2624,7 +2624,7 @@ the labels of §12.1. Its content type (label 1) is one of:</p>
 </tr>
 <tr>
 <td>9</td>
-<td>recipient account ID (16)</td>
+<td>recipient account ID (48)</td>
 <td>SHOULD always be present</td>
 </tr>
 <tr>
@@ -2634,7 +2634,7 @@ the labels of §12.1. Its content type (label 1) is one of:</p>
 </tr>
 <tr>
 <td>11</td>
-<td>conversation ID copy (16)</td>
+<td>conversation ID copy (48)</td>
 <td>SHOULD always be present</td>
 </tr>
 <tr>
