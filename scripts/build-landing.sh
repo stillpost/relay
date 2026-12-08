@@ -21,12 +21,23 @@ if [ ! -x "$SSG" ]; then
 	exit 1
 fi
 
-# The spec arrives as a page under /spec/v1/. Frontmatter first, body verbatim.
-mkdir -p internal/landing/site/v1
+# The specs arrive as pages under /spec/v1/ and /spec/v1.1/. Frontmatter
+# first, body verbatim.
+mkdir -p internal/landing/site/v1 internal/landing/site/v1.1
 {
 	printf '%s\n' '---' 'title: "Stillpost Protocol — SPT/1 Specification"' 'section: "Protocol specification"' '---' ''
 	cat "$SPEC"
 } > internal/landing/site/v1/index.md
+
+SPEC11="$(dirname "$SPEC")/SPECIFICATION-1.1.md"
+if [ -f "$SPEC11" ]; then
+	{
+		printf '%s\n' '---' 'title: "Stillpost Protocol — SPT/1.1 Specification"' 'section: "Protocol specification"' '---' ''
+		cat "$SPEC11"
+	} > internal/landing/site/v1.1/index.md
+else
+	rm -rf internal/landing/site/v1.1
+fi
 
 # Reproducible build: same input, byte-identical output.
 export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- "$SPEC" 2>/dev/null || date +%s)"

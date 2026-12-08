@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stillpost Protocol — SPT/1.1 Specification</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='10 94 324 324'%3E%3Cstyle%3E:root%7Bcolor:%234c4f69%7D@media(prefers-color-scheme:dark)%7B:root%7Bcolor:%23cdd6f4%7D%7D%3C/style%3E%3Ccircle cx='172' cy='256' r='154' fill='none' stroke='currentColor' stroke-width='8' stroke-linecap='round' stroke-dasharray='0.5 17' opacity='0.85'/%3E%3Ccircle cx='172' cy='256' r='138' fill='none' stroke='currentColor' stroke-width='6' stroke-linecap='round' stroke-dasharray='0.5 21' opacity='0.5'/%3E%3Ccircle cx='172' cy='256' r='116' fill='none' stroke='currentColor' stroke-width='30'/%3E%3Ccircle cx='172' cy='256' r='80' fill='none' stroke='currentColor' stroke-width='10' opacity='0.55'/%3E%3Ccircle cx='172' cy='256' r='34' fill='%23179299'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/spec/style.css">
+</head>
+<body>
+<header class="site-head">
+  <div class="wrap head-wrap">
+    <a class="brand" href="/">Stillpost</a>
+    <span class="crumb">Protocol specification</span>
+    <nav>
+      <a href="/spec/">All versions</a>
+      <a href="https://web.stillpost.dev">Web client</a>
+      <a href="https://github.com/stillpost">Source</a>
+    </nav>
+  </div>
+</header>
+<nav class="toc"><div class="toc-inner"><h2>Contents</h2><ul>
+<li><a href="#1-capability-framework-activation-draft">1. Capability framework activation (Draft)</a>
+<ul>
+<li><a href="#11-capability-codes">1.1 Capability codes</a></li>
+<li><a href="#12-advertisement-rules">1.2 Advertisement rules</a></li>
+<li><a href="#13-client-rules">1.3 Client rules</a></li>
+<li><a href="#14-conformance-vectors">1.4 Conformance vectors</a></li>
+</ul>
+</li>
+<li><a href="#2-client-upgrade-and-migration-contract-draft">2. Client upgrade and migration contract (Draft)</a>
+<ul>
+<li><a href="#21-vault-state-version">2.1 Vault state version</a></li>
+<li><a href="#22-the-container-is-the-only-road">2.2 The container is the only road</a></li>
+<li><a href="#23-downgrade-and-forward-format-refusal">2.3 Downgrade and forward-format refusal</a></li>
+<li><a href="#24-update-notices">2.4 Update notices</a></li>
+</ul>
+</li>
+<li><a href="#a--11-registry-extensions-grows-per-slice-entries-appear-when-their">§A — 1.1 registry extensions (grows per slice; entries appear when their</a></li>
+</ul>
+</div></nav>
+<main>
+<h1 id="stillpost-protocol--specification-11">Stillpost Protocol — Specification 1.1</h1>
+<p><strong>Protocol name:</strong> Stillpost Protocol
+<strong>Protocol identifier:</strong> <code>SPT/1</code> (minor version 1.1)
+<strong>Status:</strong> Draft 1.1
+<strong>Date:</strong> 8 December 2026
+<strong>Codename (public lane label):</strong> Boletus</p>
+<hr />
+<p>This document is the SPT/1.1 continuation specification. It is <strong>strictly
+additive</strong> on top of the frozen SPT/1 specification (&quot;Frozen 1.0&quot;, 8 December
+2026): every wire element 1.0 defines stays exactly as frozen, <code>/v1</code>
+endpoints stay, the descriptor stays version 1, and <code>SPECIFICATION.md</code>
+itself is not modified except by errata that do not change how any released
+value is parsed (§30.4 of the frozen text).</p>
+<p>This document adds: new operations (22–23), new status codes, new peer
+labels, capability codes on descriptor label 12, the SPT-012 backup and
+recovery container, device revocation flows, manifest refresh, last-resort
+delivery, Note-to-Self sync, the primary-relay designation, metadata-padding
+hooks, and additive relay services (stream resume, quota visibility,
+Retry-After).</p>
+<p>Normative registries for 1.1 additions live in this document's appendix
+(§A). The frozen registries in Appendix C of SPT/1.0 remain authoritative
+for everything 1.0 defines; where this appendix extends a 1.0 registry, the
+extension rows are normative and the 1.0 rows are unchanged.</p>
+<p><strong>Status of sections:</strong> each section below ships with its slice. A section
+marked <em>Draft</em> is under review; <em>Frozen</em> means its text and conformance
+vectors are complete and clients may implement it. No client may implement
+a section whose vectors do not exist (same discipline as §30.4 of SPT/1.0).</p>
+<table>
+<thead>
+<tr>
+<th>§</th>
+<th>Module</th>
+<th>Slice</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Capability framework activation</td>
+<td>0</td>
+<td>Draft</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Client upgrade and migration contract</td>
+<td>0</td>
+<td>Draft</td>
+</tr>
+<tr>
+<td>3</td>
+<td>SPT-012 backup and recovery</td>
+<td>1</td>
+<td>reserved</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Device revocation</td>
+<td>2</td>
+<td>reserved</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Manifest refresh</td>
+<td>2</td>
+<td>reserved</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Last-resort delivery</td>
+<td>2</td>
+<td>reserved</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Note-to-Self sync</td>
+<td>3</td>
+<td>reserved</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Primary relay</td>
+<td>4</td>
+<td>reserved</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Metadata padding</td>
+<td>5</td>
+<td>reserved</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Registry debt cleanup</td>
+<td>6</td>
+<td>reserved</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Additive relay services</td>
+<td>6</td>
+<td>reserved</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="1-capability-framework-activation-draft">1. Capability framework activation (Draft)</h2>
+<p>SPT/1.0 froze descriptor label 12 (capabilities) with no codes assigned and
+reserved code 1. This section activates the framework.</p>
+<h3 id="11-capability-codes">1.1 Capability codes</h3>
+<p>The following codes are assigned on descriptor label 12. Codes are never
+reused; a retired code remains reserved forever.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Name</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>NOTE_TO_SELF_SYNC</code></td>
+<td>The relay offers the Note-to-Self sync service (§7).</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>DEVICE_REVOCATION</code></td>
+<td>The relay enforces device revocation (§4): it accepts root-signed manifest updates, rejects routing to revoked devices, and honours the re-registration epoch tombstone.</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>PRIMARY_RELAY</code></td>
+<td>The relay accepts and honours the primary-relay designation (§8).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="12-advertisement-rules">1.2 Advertisement rules</h3>
+<ul>
+<li>A relay MUST advertise a capability code <strong>only when the corresponding
+service is fully deployed on that relay</strong>. Advertising a code whose
+service is absent or partial is a specification violation.</li>
+<li>A relay SHOULD include label 12 once it offers any service from this
+specification; an absent or empty label 12 means &quot;no optional
+capabilities&quot;, exactly as frozen.</li>
+<li>Capabilities are a property of one relay and one descriptor. A relay's
+descriptor refresh MAY change the advertised set; clients MUST re-read
+capabilities on every descriptor refresh.</li>
+</ul>
+<h3 id="13-client-rules">1.3 Client rules</h3>
+<ul>
+<li>A client MUST ignore capability codes it does not implement (restated
+from SPT/1.0 C.6).</li>
+<li>A client MUST NOT use a service from §3–§8 of this specification against
+a relay that does not advertise the corresponding code. There is no
+fallback: the feature is unavailable on that relay.</li>
+<li><strong>Exception:</strong> the additive relay services of §11 (stream resume,
+quota visibility, Retry-After) carry no capability code. Clients MAY
+probe them and MUST fall back to the 1.0 behaviour when a relay rejects
+them.</li>
+<li>When a previously advertised code disappears from a refreshed
+descriptor, the client MUST stop using the corresponding service and
+treat its local state for that service as dormant, not deleted.</li>
+</ul>
+<h3 id="14-conformance-vectors">1.4 Conformance vectors</h3>
+<p>Before any client consumes label 12 values, vectors MUST exist for:
+(a) a descriptor carrying label 12 with codes <code>[1, 2, 3]</code>, decoded
+identically by the reference implementations; (b) a descriptor carrying
+unknown codes, decoded with the unknown codes ignored; (c) the frozen
+descriptor vector already covers the absent-label case. These vectors are
+registered in both reference repositories' testvector files and synced by
+the conformance script.</p>
+<hr />
+<h2 id="2-client-upgrade-and-migration-contract-draft">2. Client upgrade and migration contract (Draft)</h2>
+<p>This section is client-behaviour normative text; it defines no wire bytes.
+Its purpose is to make the 1.0 → 1.1 → Candida upgrade road deterministic
+before any Boletus client code ships.</p>
+<h3 id="21-vault-state-version">2.1 Vault state version</h3>
+<ul>
+<li>Each client keeps an internal integer <code>state_version</code> in its local vault
+storage, starting at the value its 1.0 release wrote (clients that
+predate the field read as <code>state_version = 0</code> and migrate on first open).</li>
+<li>Upgrades that do not change the vault's <em>format</em> are silent and local:
+the client applies tested <code>v(n) → v(n+1)</code> migrations on open. These
+migrations never touch the network and are always reversible by the
+previous release's reader (a client MUST be able to write storage the
+immediately previous release of the same client can still read, so a
+downgrade-by-reinstall does not strand data).</li>
+</ul>
+<h3 id="22-the-container-is-the-only-road">2.2 The container is the only road</h3>
+<ul>
+<li>Between different clients (web ↔ macOS) and between protocol versions
+(1.0 ↔ 1.1, 1.1 ↔ Candida), migration happens <strong>only</strong> through the
+SPT-012 encrypted container (§3). Clients MUST NOT read, import, or
+convert another client's or another version's raw vault storage, and
+MUST NOT grow per-client converters.</li>
+<li>When a client release changes the vault <em>format</em> (not just the state
+ladder), the release notes and in-app update notice say so, and existing
+installs migrate by the restore-from-backup flow of §3. This is a
+deliberate product tradeoff: one honest, tested road instead of many
+silent ones.</li>
+</ul>
+<h3 id="23-downgrade-and-forward-format-refusal">2.3 Downgrade and forward-format refusal</h3>
+<ul>
+<li>A client MUST refuse to open a vault whose <code>state_version</code> is newer than
+it supports, with a clear message directing the user to update the app.
+It MUST NOT silently reinterpret or downgrade newer storage.</li>
+<li>A client MUST refuse to open a container whose format version is newer
+than it supports (§3), with the same clarity.</li>
+</ul>
+<h3 id="24-update-notices">2.4 Update notices</h3>
+<p>How a client learns that an update exists is a product concern (app-store
+or distribution channel), not a protocol one; no wire operation is defined
+for it in 1.1. Clients SHOULD surface protocol-relevant updates (&quot;this
+relay now offers services your client cannot use&quot;) when a descriptor
+advertises capability codes the client does not implement, phrased as an
+update suggestion, never as an error.</p>
+<hr />
+<h2 id="a--11-registry-extensions-grows-per-slice-entries-appear-when-their">§A — 1.1 registry extensions (grows per slice; entries appear when their</h2>
+<p>section leaves <em>reserved</em>)</p>
+<p>Nothing registered yet. Planned entries: operations 22 (<code>MANIFEST_UPDATE</code>)
+and 23 (<code>QUOTA_GET</code>); status code <code>MANIFEST_EXPIRED</code>; peer labels for
+last-resort disclosure and stream resume; capability codes 1–3 (§1);
+SPT-012 container constants; wordlist registration.</p>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <p>Stillpost — letters only the recipient can open. The normative text above is rendered from the protocol repository at <a href="https://github.com/stillpost/protocol">github.com/stillpost/protocol</a>, the single source of truth.</p>
+  </div>
+</footer>
+</body>
+</html>

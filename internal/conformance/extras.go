@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 
 	"bytes"
 	"time"
@@ -355,10 +356,16 @@ func verifyExtras(x Extras) error {
 
 // DescriptorVector carries a root-signed relay descriptor COSE (§7.3) built
 // from the fixture party's root key, for both implementations to verify.
+// The 1.1 capability fields (SPECIFICATION-1.1 §1.4) are optional so older
+// fixtures without them still verify.
 type DescriptorVector struct {
-	DescriptorCOSE string `json:"descriptor_cose"`
-	ServerID       string `json:"server_id"`
-	BaseURL        string `json:"base_url"`
+	DescriptorCOSE string             `json:"descriptor_cose"`
+	ServerID       string             `json:"server_id"`
+	BaseURL        string             `json:"base_url"`
+	CapsCOSE       string             `json:"capabilities_cose,omitempty"`
+	Caps           []uint64           `json:"capabilities,omitempty"`
+	CapsUnknownCOSE string            `json:"capabilities_unknown_cose,omitempty"`
+	CapsUnknown    []uint64           `json:"capabilities_unknown,omitempty"`
 }
 
 // ControlVector carries the control wrapper around a REGISTER request body
@@ -381,24 +388,39 @@ func genDescriptor(p Party, k *keys) (*DescriptorVector, error) {
 	serverID := cryptox.ServerID(rootSPKI)
 	signSPKI, _ := hex.DecodeString(p.SigningSPKI)
 	encSPKI, _ := hex.DecodeString(p.EncryptionSPKI)
-	payload, err := protocol.EncodeDescriptor(&protocol.Descriptor{
-		ProtocolVersion: 1, ServerID: serverID, RootSPKI: rootSPKI,
-		ServiceSigningSPKI: signSPKI, ServiceEncryptionSPKI: encSPKI,
-		Sequence: 1, IssuedAt: fixtureCreated, ExpiresAt: fixtureCreated + 7*86400,
-		BaseURL: fixtureBaseURL, Extensions: []uint64{},
-	})
+	mk := func(caps []uint64) ([]byte, error) {
+		payload, err := protocol.EncodeDescriptor(&protocol.Descriptor{
+			ProtocolVersion: 1, ServerID: serverID, RootSPKI: rootSPKI,
+			ServiceSigningSPKI: signSPKI, ServiceEncryptionSPKI: encSPKI,
+			Sequence: 1, IssuedAt: fixtureCreated, ExpiresAt: fixtureCreated + 7*86400,
+			BaseURL: fixtureBaseURL, Extensions: []uint64{}, Capabilities: caps,
+		})
+		if err != nil {
+			return nil, err
+		}
+		kid := cryptox.Fingerprint(rootSPKI)
+		return cose.Sign(k.root, kid, payload, []byte(cryptox.ExternalAAD), cryptox.ContentType)
+	}
+	plain, err := mk(nil)
 	if err != nil {
 		return nil, err
 	}
-	kid := cryptox.Fingerprint(rootSPKI)
-	cose, err := cose.Sign(k.root, kid, payload, []byte(cryptox.ExternalAAD), cryptox.ContentType)
+	caps, err := mk([]uint64{1, 2, 3})
 	if err != nil {
 		return nil, err
 	}
-	if _, err := serverkeys.VerifyDescriptorSelf(cose, time.Unix(fixtureCreated+60, 0)); err != nil {
+	unknown, err := mk([]uint64{1, 2, 3, 99, 200})
+	if err != nil {
 		return nil, err
 	}
-	return &DescriptorVector{DescriptorCOSE: hex.EncodeToString(cose), ServerID: hex.EncodeToString(serverID), BaseURL: fixtureBaseURL}, nil
+	if _, err := serverkeys.VerifyDescriptorSelf(plain, time.Unix(fixtureCreated+60, 0)); err != nil {
+		return nil, err
+	}
+	return &DescriptorVector{
+		DescriptorCOSE: hex.EncodeToString(plain), ServerID: hex.EncodeToString(serverID), BaseURL: fixtureBaseURL,
+		CapsCOSE: hex.EncodeToString(caps), Caps: []uint64{1, 2, 3},
+		CapsUnknownCOSE: hex.EncodeToString(unknown), CapsUnknown: []uint64{1, 2, 3, 99, 200},
+	}, nil
 }
 
 func verifyDescriptor(v *DescriptorVector) error {
@@ -412,6 +434,27 @@ func verifyDescriptor(v *DescriptorVector) error {
 	}
 	if d.BaseURL != v.BaseURL || !bytes.Equal(d.ServerID, h(v.ServerID)) {
 		return errors.New("descriptor: fields do not match the vector")
+	}
+	// SPECIFICATION-1.1 §1.4: capability vectors, when present.
+	verifyCaps := func(cc string, want []uint64) error {
+		dd, err := serverkeys.VerifyDescriptorSelf(h(cc), time.Unix(fixtureCreated+60, 0))
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(dd.Capabilities, want) {
+			return errors.New("descriptor: capability codes do not match the vector")
+		}
+		return nil
+	}
+	if v.CapsCOSE != "" {
+		if err := verifyCaps(v.CapsCOSE, v.Caps); err != nil {
+			return err
+		}
+	}
+	if v.CapsUnknownCOSE != "" {
+		if err := verifyCaps(v.CapsUnknownCOSE, v.CapsUnknown); err != nil {
+			return err
+		}
 	}
 	return nil
 }
