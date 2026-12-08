@@ -49,7 +49,7 @@ type persistedKeys struct {
 // deployment; production should move it offline per §9.3 of the product
 // plan. vapidPublicKey (base64url, §15.7) is advertised in the descriptor
 // when non-empty so clients can subscribe to this relay's wake-up pings.
-func Load(dataDir, baseURL string, lifetime time.Duration, now time.Time, vapidPublicKey string) (*Keys, error) {
+func Load(dataDir, baseURL string, lifetime time.Duration, now time.Time, vapidPublicKey string, capabilities []uint64) (*Keys, error) {
 	path := filepath.Join(dataDir, "keys.json")
 	var pk persistedKeys
 	if b, err := os.ReadFile(path); err == nil {
@@ -137,6 +137,9 @@ func Load(dataDir, baseURL string, lifetime time.Duration, now time.Time, vapidP
 		// This relay accepts every well-formed extension profile key (§31.5).
 		Profile:        &protocol.ProfilePolicy{AnyKey: true, MaxBytes: 8192},
 		VAPIDPublicKey: vapidPublicKey,
+		// Optional relay services, operator-declared (§ descriptor label 12);
+		// empty until a capability actually exists to advertise.
+		Capabilities: capabilities,
 	}
 	payload, err := protocol.EncodeDescriptor(k.Descriptor)
 	if err != nil {

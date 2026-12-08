@@ -59,7 +59,7 @@ func newHarness(t *testing.T, opts ...func(*api.Config)) *harness {
 	}
 	baseURL := "http://" + l.Addr().String()
 	clock := &fakeClock{now: baseTime}
-	keys, err := serverkeys.Load(t.TempDir(), baseURL, 24*time.Hour, clock.Now(), "")
+	keys, err := serverkeys.Load(t.TempDir(), baseURL, 24*time.Hour, clock.Now(), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

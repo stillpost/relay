@@ -54,12 +54,28 @@ func main() {
 		rateMax    = flag.Int("rate-max", 0, "requests per IP per minute; 0 keeps the default (240)")
 		ctlMax     = flag.Int("ctl-max", 0, "expensive control ops per device per minute; 0 keeps the default (180)")
 		sendMax    = flag.Int("send-max", 0, "peer envelopes per device per minute; 0 keeps the default (1200)")
+		caps       = flag.String("capabilities", "", "optional relay services advertised in the descriptor, comma-separated codes, e.g. 1 (empty = none)")
 		turnListen = flag.String("turn-listen", "", "UDP host:port for STUN/TURN (default: the listen address); on Fly.io use fly-global-services:3478")
 		turnBind   = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
 		turnPorts  = flag.String("turn-ports", "", "UDP port range for relayed media, e.g. 50000-50100 (default: any)")
 		turnIP     = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
 	)
 	flag.Parse()
+
+	// Operator-declared optional services (descriptor label 12). Codes are
+	// uint64, 1..63 spec-fixed; unknown codes are the operator's promise.
+	var capabilities []uint64
+	for _, part := range strings.Split(*caps, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			log.Fatalf("capabilities: %q is not a code", part)
+		}
+		capabilities = append(capabilities, n)
+	}
 
 	if *baseURL == "" {
 		host, port := "localhost", "8443"
@@ -98,7 +114,7 @@ func main() {
 		push = wp
 		vapidPublic = wp.PublicKeyB64()
 	}
-	keys, err := serverkeys.Load(*dataDir, *baseURL, 30*24*time.Hour, now, vapidPublic)
+	keys, err := serverkeys.Load(*dataDir, *baseURL, 30*24*time.Hour, now, vapidPublic, capabilities)
 	if err != nil {
 		log.Fatalf("server keys: %v", err)
 	}
