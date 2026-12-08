@@ -10,9 +10,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # The landing site renders from the pinned protocol submodule and is
+      # embedded; go:embed fails without it, so render before building.
+      - run: scripts/build-landing.sh
       - run: go test ./...
       - run: go build ./cmd/stillpost-server
       - run: go vet ./...
+
+  deploy:
+    # Deploys are automatic: every green main push ships. The Docker build
+    # renders the landing itself; no rendered output is committed anywhere.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - run: flyctl deploy --remote-only --app stillpost-relay
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}

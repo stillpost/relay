@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://stillpost.dev/sitemap.xml
