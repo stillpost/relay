@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- SPT/1.1 groundwork (the Boletus continuation):
+  - Capability-code advertisement plumbing and conformance vectors.
+  - SPT-012 backup container vectors (SPBC envelope, recovery phrase,
+    dual KDF profiles), verified against the Rust core.
+- The landing page is on its way out of this repository: the
+  specification pages it renders come from the protocol repository and
+  will be served from there (see the protocol repository's changelog
+  for the full SPT/1.1 and errata list).
+- Hardening: IPv6 /64 rate-limit keying; security headers on the
+  landing pages; delete-log redaction.
+
 ## 0.2.1
 
 - Re-registration: a device whose relay lost the account takes it back.
