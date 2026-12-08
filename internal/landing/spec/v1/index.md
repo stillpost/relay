@@ -20,7 +20,7 @@ Appendix C.
 
 ## Abstract
 
-Stillpost Protocol 1 (`SPT/1`) defines an interoperable, end-to-end encrypted messaging protocol for Stillpost clients and compatible servers. It specifies account and device identity, registration and handle allocation, public-key certificates, signed and encrypted application envelopes, peer messaging, prekeys, attachments, offline delivery, one-to-one call signalling and media protection, device revocation, backup and recovery, server discovery, migration, extensions, privacy, and conformance. Cross-relay federation is reserved for registered extensions (§30.3): relays do not relay peer content for each other in this profile.
+Stillpost Protocol 1 (`SPT/1`) defines an interoperable, end-to-end encrypted messaging protocol for Stillpost clients and compatible servers. It specifies account and device identity, registration and handle allocation, public-key certificates, signed and encrypted application envelopes, peer messaging, prekeys, attachments, offline delivery, one-to-one call signalling and media protection, server discovery, migration, privacy, and conformance. Device revocation (§17.2), backup and recovery (§18), and the extension framework of §30 are the SPT/1.1 continuation module; the wire fields they activate are already present. Cross-relay federation is reserved for registered extensions (§30.3): relays do not relay peer content for each other in this profile.
 
 The protocol is designed so that a server can authenticate and route traffic without being able to decrypt peer-message content. Client/server control traffic is also encrypted and signed, but it is encrypted to the server because the server must process it. Consequently, a compromised server can read the control-plane information it is authorised to decrypt; it cannot thereby decrypt peer content that is encrypted to a recipient device.
 
@@ -1521,11 +1521,14 @@ A receiver verifies the envelope (§12.3), then checks four things: that the cha
 
 ## Appendix C — Normative registries (frozen)
 
-The tables in this appendix are the frozen SPT/1 wire registries. Every value is
-exactly what the reference implementations (Go `internal/protocol`, Rust
-`protocol`) encode and accept; where a decoder is stricter than a table entry,
-the decoder wins. Unknown labels are ignored (§1.3). Numeric codes are never
-reused after retirement.
+The tables in this appendix are the frozen SPT/1 wire registries. Every value
+is exactly what the reference implementations (Go `internal/protocol`, Rust
+`protocol`) encode and accept. The registries, not any individual decoder,
+define the wire: an implementation whose decoder is stricter than a table
+entry must have that rule stated here or exercised by the conformance
+vectors (§26), and interoperable implementations follow the registry entry.
+Unknown labels are ignored (§1.3). Numeric codes are never reused after
+retirement.
 
 ### C.1 Control framing
 
