@@ -1422,6 +1422,12 @@ type Descriptor struct {
 	// P-256 point) when this relay sends web-push wake-ups (§15.7); empty
 	// when it offers none. Older clients ignore the label.
 	VAPIDPublicKey string
+	// Capabilities (label 12): optional relay services, as uint64 codes.
+	// 1..63 are fixed by the specification series, 64 upward are
+	// extension-assigned. An absent or empty array means no optional
+	// capabilities. Older clients ignore the label. Code 1 is reserved for
+	// the Note-to-Self sync service; codes are assigned as features land.
+	Capabilities []uint64
 }
 
 // EncodeDescriptor serialises the descriptor payload (before COSE signing).
@@ -1447,6 +1453,13 @@ func EncodeDescriptor(d *Descriptor) ([]byte, error) {
 	}
 	if d.VAPIDPublicKey != "" {
 		pairs = append(pairs, cbor.KV{Key: uint64(11), Val: d.VAPIDPublicKey})
+	}
+	if len(d.Capabilities) > 0 {
+		caps := make([]any, 0, len(d.Capabilities))
+		for _, c := range d.Capabilities {
+			caps = append(caps, c)
+		}
+		pairs = append(pairs, cbor.KV{Key: uint64(12), Val: caps})
 	}
 	return cbor.Encode(cbor.NewMap(pairs...))
 }
@@ -1510,6 +1523,19 @@ func ParseDescriptor(payload []byte) (*Descriptor, error) {
 	if pv, ok := m.GetUint(10); ok {
 		if d.Profile, err = parseProfilePolicy(pv); err != nil {
 			return nil, err
+		}
+	}
+	if cv, ok := m.GetUint(12); ok {
+		arr, err := cbor.AsArray(cv)
+		if err != nil {
+			return nil, errors.New("protocol: descriptor capabilities must be an array")
+		}
+		for _, c := range arr {
+			id, err := cbor.AsUint(c)
+			if err != nil {
+				return nil, errors.New("protocol: capability codes must be unsigned")
+			}
+			d.Capabilities = append(d.Capabilities, id)
 		}
 	}
 	if vv, ok := m.GetUint(11); ok {
