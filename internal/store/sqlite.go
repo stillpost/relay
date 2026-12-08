@@ -50,9 +50,25 @@ CREATE TABLE IF NOT EXISTS prekeys (
 	expires INTEGER NOT NULL,
 	reserved INTEGER NOT NULL DEFAULT 0,
 	reserved_at INTEGER NOT NULL DEFAULT 0,
+	last_resort INTEGER NOT NULL DEFAULT 0,
+	use_count INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (account, device, prekey_id)
 );
 CREATE INDEX IF NOT EXISTS prekeys_free ON prekeys (account, device, reserved, expires);
+-- SPT/1.1 §5.3: the highest manifest epoch ever accepted for an account
+-- root, kept when the account is deleted so a re-registration cannot
+-- resurrect revoked devices with a stale manifest.
+CREATE TABLE IF NOT EXISTS epochs (
+	root_spki BLOB PRIMARY KEY,
+	max_epoch INTEGER NOT NULL
+);
+-- SPT/1.1 §7.2: last-resort deliveries, for the per-target hourly cap.
+CREATE TABLE IF NOT EXISTS last_resort_uses (
+	account BLOB NOT NULL,
+	device BLOB NOT NULL,
+	ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS last_resort_window ON last_resort_uses (account, device, ts);
 CREATE TABLE IF NOT EXISTS queue (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT,
 	account BLOB NOT NULL,
@@ -113,6 +129,18 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 	if _, err := db.Exec(sqliteSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
+	}
+	// Additive columns on stores created before SPT/1.1: the flagged
+	// last-resort prekey and its reuse counter. The schema's CREATE TABLE
+	// IF NOT EXISTS covers the new tables; these ALTERs cover old ones.
+	for _, stmt := range []string{
+		`ALTER TABLE prekeys ADD COLUMN last_resort INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE prekeys ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if _, err := db.Exec(stmt); err != nil && !contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("store: migrate: %w", err)
+		}
 	}
 	return &SQLiteStore{db: db}, nil
 }
@@ -273,6 +301,12 @@ func (s *SQLiteStore) SetProfile(accountID, profileCOSE []byte, seq uint64, avat
 	return nil
 }
 
+func (s *SQLiteStore) SetManifestStatus(accountID, deviceID []byte, st DeviceStatus, manifestCOSE []byte) error {
+	_, err := s.db.Exec(`UPDATE devices SET status = ?, manifest = ? WHERE account = ? AND device = ?`,
+		st, manifestCOSE, accountID, deviceID)
+	return err
+}
+
 func (s *SQLiteStore) SetDeviceStatus(accountID, deviceID []byte, st DeviceStatus) error {
 	res, err := s.db.Exec(`UPDATE devices SET status = ? WHERE account = ? AND device = ?`, uint64(st), accountID, deviceID)
 	if err != nil {
@@ -294,13 +328,14 @@ func (s *SQLiteStore) ReplacePrekeys(recs []*PrekeyRec) error {
 	}
 	defer tx.Rollback()
 	if len(recs) > 0 {
-		if _, err := tx.Exec(`DELETE FROM prekeys WHERE account = ? AND device = ? AND reserved = 0`, recs[0].AccountID, recs[0].DeviceID); err != nil {
+		if _, err := tx.Exec(`DELETE FROM prekeys WHERE account = ? AND device = ? AND reserved = 0 AND last_resort = 0`, recs[0].AccountID, recs[0].DeviceID); err != nil {
 			return err
 		}
 	}
 	for _, rec := range recs {
-		if _, err := tx.Exec(`INSERT INTO prekeys (account, device, prekey_id, spki, created, expires) VALUES (?,?,?,?,?,?)`,
-			rec.AccountID, rec.DeviceID, rec.PrekeyID, rec.SPKI, ns(rec.CreatedAt), ns(rec.ExpiresAt)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO prekeys (account, device, prekey_id, spki, created, expires, last_resort) VALUES (?,?,?,?,?,?,?)
+			ON CONFLICT(account, device, prekey_id) DO UPDATE SET expires = excluded.expires WHERE last_resort = 0`,
+			rec.AccountID, rec.DeviceID, rec.PrekeyID, rec.SPKI, ns(rec.CreatedAt), ns(rec.ExpiresAt), b2i(rec.LastResort)); err != nil {
 			return err
 		}
 	}
@@ -364,8 +399,8 @@ func (s *SQLiteStore) AddPrekey(rec *PrekeyRec) error {
 	if len(rec.PrekeyID) != 16 {
 		return errors.New("store: prekey id must be 16 octets")
 	}
-	_, err := s.db.Exec(`INSERT INTO prekeys (account, device, prekey_id, spki, created, expires) VALUES (?,?,?,?,?,?)`,
-		rec.AccountID, rec.DeviceID, rec.PrekeyID, rec.SPKI, ns(rec.CreatedAt), ns(rec.ExpiresAt))
+	_, err := s.db.Exec(`INSERT INTO prekeys (account, device, prekey_id, spki, created, expires, last_resort) VALUES (?,?,?,?,?,?,?)`,
+		rec.AccountID, rec.DeviceID, rec.PrekeyID, rec.SPKI, ns(rec.CreatedAt), ns(rec.ExpiresAt), b2i(rec.LastResort))
 	if isConstraint(err) {
 		return ErrExists
 	}
@@ -635,4 +670,89 @@ var _ Store = (*MemStore)(nil)
 
 func (s *SQLiteStore) Unsee(key []byte) {
 	_, _ = s.db.Exec(`DELETE FROM replay WHERE k = ?`, key)
+}
+
+func b2i(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ReserveLastResort reserves the device's flagged reusable last-resort
+// prekey (SPT/1.1 §7.2). One-time prekeys are consumed; this one is not,
+// so a concurrent sender can share it — the use_count and the hourly
+// window exist to bound that reuse, and the caller enforces both caps
+// before calling.
+func (s *SQLiteStore) ReserveLastResort(accountID, deviceID []byte, now time.Time) (*PrekeyRec, error) {
+	p := &PrekeyRec{Reserved: true, ReservedAt: now, LastResort: true}
+	var created, expires int64
+	var uses int
+	err := s.db.QueryRow(`SELECT prekey_id, spki, created, expires, use_count FROM prekeys
+		WHERE account = ? AND device = ? AND last_resort = 1 AND expires > ?`,
+		accountID, deviceID, ns(now)).Scan(&p.PrekeyID, &p.SPKI, &created, &expires, &uses)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	p.CreatedAt, p.ExpiresAt, p.UseCount = fromNS(created), fromNS(expires), uses
+	return p, nil
+}
+
+// RecordLastResortUse counts one delivery against the flagged key: the
+// lifetime counter that forces rotation at 100 (§7.4) and the hourly
+// window the caller checks against the 30/hour cap.
+func (s *SQLiteStore) RecordLastResortUse(accountID, deviceID []byte, now time.Time) (lifetime int, hourly int, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE prekeys SET use_count = use_count + 1
+		WHERE account = ? AND device = ? AND last_resort = 1`, accountID, deviceID); err != nil {
+		return 0, 0, err
+	}
+	if _, err = tx.Exec(`INSERT INTO last_resort_uses (account, device, ts) VALUES (?,?,?)`, accountID, deviceID, ns(now)); err != nil {
+		return 0, 0, err
+	}
+	if err = tx.QueryRow(`SELECT use_count FROM prekeys WHERE account = ? AND device = ? AND last_resort = 1`, accountID, deviceID).Scan(&lifetime); err != nil {
+		return 0, 0, err
+	}
+	err = tx.QueryRow(`SELECT COUNT(*) FROM last_resort_uses WHERE account = ? AND device = ? AND ts > ?`,
+		accountID, deviceID, ns(now.Add(-time.Hour))).Scan(&hourly)
+	if err != nil {
+		return 0, 0, err
+	}
+	return lifetime, hourly, tx.Commit()
+}
+
+// DropQueueForDevice deletes every queued letter addressed to one device
+// and returns how many were discarded (SPT/1.1 §5.2): a revoked device's
+// queue must never be delivered, and its letters are sealed to its keys.
+func (s *SQLiteStore) DropQueueForDevice(accountID, deviceID []byte) (int, error) {
+	res, err := s.db.Exec(`DELETE FROM queue WHERE account = ? AND device = ?`, accountID, deviceID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// BumpEpoch records the highest manifest epoch ever accepted for an
+// account root (SPT/1.1 §5.3). The row survives account deletion.
+func (s *SQLiteStore) BumpEpoch(rootSPKI []byte, epoch uint64) error {
+	_, err := s.db.Exec(`INSERT INTO epochs (root_spki, max_epoch) VALUES (?,?)
+		ON CONFLICT(root_spki) DO UPDATE SET max_epoch = MAX(max_epoch, excluded.max_epoch)`,
+		rootSPKI, epoch)
+	return err
+}
+
+// EpochTombstone returns the highest epoch ever accepted for the root, 0
+// when none was.
+func (s *SQLiteStore) EpochTombstone(rootSPKI []byte) (uint64, error) {
+	var e uint64
+	err := s.db.QueryRow(`SELECT max_epoch FROM epochs WHERE root_spki = ?`, rootSPKI).Scan(&e)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return e, err
 }

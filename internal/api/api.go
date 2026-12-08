@@ -199,8 +199,8 @@ type Server struct {
 	sendLmt *ipLimiter
 	// lookupLmt keys on the target account, not the client address.
 	lookupLmt *ipLimiter
-	ownHost string // authority (host[:port]) of this relay's base URL
-	hub     *hub
+	ownHost   string // authority (host[:port]) of this relay's base URL
+	hub       *hub
 	// pairMu serialises DEVICE_ADD so the account manifest epoch advances
 	// exactly once per new device.
 	pairMu sync.Mutex
@@ -385,15 +385,27 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 	// requests, but prekey uploads, profile publishes and pairing beacons
 	// each write state, and one IP may legitimately carry many devices.
 	switch op {
-	case protocol.OpSend, protocol.OpPrekeyUpload, protocol.OpProfilePublish, protocol.OpProfileAvatar, protocol.OpPairingOpen, protocol.OpAccountDelete:
+	case protocol.OpSend, protocol.OpPrekeyUpload, protocol.OpProfilePublish, protocol.OpProfileAvatar, protocol.OpPairingOpen, protocol.OpAccountDelete, protocol.OpManifestUpdate:
 		key := hex.EncodeToString(req.dev.DeviceID)
 		if !s.devLmt.allow(key, now) {
 			return protocol.StatusRateLimited, nil
 		}
 	}
+	// SPT/1.1 §6.2: once the account manifest has lapsed, every
+	// authenticated operation except MANIFEST_UPDATE (and LOOKUP, which is
+	// unauthenticated anyway) answers MANIFEST_EXPIRED until the client
+	// publishes a fresh complete set. Revoked devices were already turned
+	// away above with DEVICE_REVOKED.
+	if op != protocol.OpManifestUpdate {
+		if expired, err := s.manifestExpired(req.dev.AccountID, now); err == nil && expired {
+			return protocol.StatusManifestExpired, nil
+		}
+	}
 	switch op {
 	case protocol.OpRegister:
 		return protocol.StatusAuthorizationFailed, nil
+	case protocol.OpManifestUpdate:
+		return s.handleManifestUpdate(req, body, now)
 	case protocol.OpLookup:
 		return s.handleLookup(req, body, now)
 	case protocol.OpPrekeyUpload:
@@ -574,6 +586,15 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 		return
 	}
 
+	// SPT/1.1 §5.3: the epoch tombstone is the highest manifest epoch this
+	// relay ever accepted for this account root, kept across deletion. A
+	// re-registration with a stale manifest cannot resurrect revoked
+	// devices; the owner must re-register at a strictly higher epoch.
+	if tomb, err := s.st.EpochTombstone(reg.RootSPKI); err == nil && mf.Epoch <= tomb {
+		reply(protocol.StatusAuthorizationFailed, nil)
+		return
+	}
+
 	// Username: requested or allocated (specification §8.4).
 	username := reg.Username
 	if username == "" {
@@ -640,12 +661,19 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 			reply(protocol.StatusAuthorizationFailed, nil)
 			return
 		}
+		if d, e := s.st.Device(accountID, reg.DeviceID); e == nil && d.Status == store.DeviceRevoked {
+			// SPT/1.1 §5.1: a revoked device returns to active only
+			// through §17.1 re-pairing, never by re-registering.
+			reply(protocol.StatusAuthorizationFailed, nil)
+			return
+		}
 		if err := s.st.PutDevice(dev); err != nil {
 			reply(protocol.StatusInternalError, nil)
 			return
 		}
 		username = existing.Username
 	}
+	s.st.BumpEpoch(reg.RootSPKI, mf.Epoch)
 	respBody, err := protocol.EncodeRegisterResponse(username, accountID, s.keys.DescriptorCOSE)
 	if err != nil {
 		reply(protocol.StatusInternalError, nil)
@@ -961,6 +989,26 @@ func (s *Server) handleUnregisteredDeviceAdd(w http.ResponseWriter, req *request
 		reply(protocol.StatusAuthorizationFailed, nil)
 		return
 	}
+	// SPT/1.1 §5.1: while any device of the account is revoked the
+	// account is damaged; a new device may not join through DEVICE_ADD.
+	// Return to an all-active account is §17.1 re-pairing's job. The
+	// epoch tombstone likewise blocks stale re-registration of the
+	// account root itself.
+	existingDevs, derr := s.st.Devices(acct.ID)
+	if derr != nil {
+		reply(protocol.StatusInternalError, nil)
+		return
+	}
+	for _, d := range existingDevs {
+		if d.Status == store.DeviceRevoked {
+			reply(protocol.StatusAuthorizationFailed, nil)
+			return
+		}
+	}
+	if tomb, err := s.st.EpochTombstone(acct.RootSPKI); err == nil && mf.Epoch <= tomb {
+		reply(protocol.StatusAuthorizationFailed, nil)
+		return
+	}
 
 	prekeyCount, _ := s.st.PrekeyCount(acct.ID, mf.DeviceID, now)
 	for _, rec := range r.Prekeys {
@@ -990,6 +1038,7 @@ func (s *Server) handleUnregisteredDeviceAdd(w http.ResponseWriter, req *request
 		reply(protocol.StatusInternalError, nil)
 		return
 	}
+	s.st.BumpEpoch(acct.RootSPKI, mf.Epoch)
 	reply(protocol.StatusOK, cbor.NewMap())
 }
 
@@ -1055,6 +1104,19 @@ func (s *Server) lookupBundle(acct *store.Account, now time.Time) (uint64, *cbor
 		if pk, err := s.st.ReservePrekey(acct.ID, d.DeviceID, now); err == nil {
 			entry.PrekeyID = pk.PrekeyID
 			entry.PrekeySPKI = pk.SPKI
+		} else if pk, err := s.st.ReserveLastResort(acct.ID, d.DeviceID, now); err == nil {
+			// Pool empty (SPT/1.1 §7.2): reserve the flagged reusable
+			// last-resort prekey instead, mark the entry so the sender
+			// discloses the degraded channel with peer label 12, and
+			// count the delivery against the caps. A target past either
+			// cap gets no prekey: the sender's seal fails
+			// PREKEYS_EXHAUSTED, exactly as before SPT/1.1.
+			if lifetime, hourly, err := s.st.RecordLastResortUse(acct.ID, d.DeviceID, now); err == nil &&
+				lifetime <= lastResortLifetimeCap && hourly <= lastResortHourlyCap {
+				entry.PrekeyID = pk.PrekeyID
+				entry.PrekeySPKI = pk.SPKI
+				entry.LastResort = true
+			}
 		}
 		entries = append(entries, entry)
 	}
@@ -1229,16 +1291,23 @@ func (s *Server) verifyPrekeyRec(rs *cose.Sign1, signPub *mldsa.PublicKey, expec
 	if rec.ExpiresAt <= rec.CreatedAt {
 		return nil, errors.New("api: prekey expiry must follow creation")
 	}
-	if rec.ExpiresAt > uint64(now.Add(s.cfg.PrekeyMaxTTL).Unix()) {
+	maxTTL := s.cfg.PrekeyMaxTTL
+	if rec.LastResort == 1 {
+		// The flagged last-resort prekey outlives the one-time pool by
+		// design (SPT/1.1 §7.1); it is still bounded.
+		maxTTL *= 4
+	}
+	if rec.ExpiresAt > uint64(now.Add(maxTTL).Unix()) {
 		return nil, errors.New("api: prekey validity exceeds the maximum")
 	}
 	return &store.PrekeyRec{
-		AccountID: accountID,
-		DeviceID:  deviceID,
-		PrekeyID:  rec.PrekeyID,
-		SPKI:      rec.SPKI,
-		CreatedAt: now,
-		ExpiresAt: time.Unix(int64(rec.ExpiresAt), 0),
+		AccountID:  accountID,
+		DeviceID:   deviceID,
+		PrekeyID:   rec.PrekeyID,
+		SPKI:       rec.SPKI,
+		CreatedAt:  now,
+		LastResort: rec.LastResort == 1,
+		ExpiresAt:  time.Unix(int64(rec.ExpiresAt), 0),
 	}, nil
 }
 
@@ -1654,4 +1723,167 @@ func (l *ipLimiter) allowN(ip string, n int, now time.Time) bool {
 		}
 	}
 	return true
+}
+
+// Last-resort caps (SPT/1.1 §7.4): 30 deliveries per target per hour;
+// the flagged key is rotated at 100 reuses. Relays may lower them.
+const (
+	lastResortHourlyCap   = 30
+	lastResortLifetimeCap = 100
+)
+
+// manifestExpired reports whether the account's stored manifest validity
+// has lapsed (SPT/1.1 §6.2). A missing account is not an expiry.
+func (s *Server) manifestExpired(accountID []byte, now time.Time) (bool, error) {
+	acct, err := s.st.AccountByID(accountID)
+	if err != nil {
+		return false, err
+	}
+	ms, err := cose.Parse(acct.ManifestCOSE)
+	if err != nil {
+		return false, err
+	}
+	mf, err := protocol.ParseManifest(ms.Payload)
+	if err != nil {
+		return false, err
+	}
+	return uint64(now.Unix()) > mf.ValidUntil, nil
+}
+
+// handleManifestUpdate implements MANIFEST_UPDATE (SPT/1.1 §5.1): the
+// device publishes the account's complete root-signed manifest set — one
+// manifest per device, all at the same epoch. Revocation (status 1) and
+// refresh (status 0 with a fresh validity interval) ride the same
+// operation; the relay stores the set, drops queued letters addressed to
+// devices that became revoked, and replies OK with the number of
+// discarded envelopes.
+func (s *Server) handleManifestUpdate(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
+	raw, ok := body.GetUint(0)
+	if !ok {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	arr, err := cbor.AsArray(raw)
+	if err != nil {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	if len(arr) == 0 {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	type entry struct {
+		raw  []byte
+		cose *cose.Sign1
+		mf   *protocol.Manifest
+	}
+	set := make([]*entry, 0, len(arr))
+	seenDevices := map[string]bool{}
+	var epoch uint64
+	for _, v := range arr {
+		b, err := cbor.AsBytes(v)
+		if err != nil {
+			return protocol.StatusInvalidEnvelope, nil
+		}
+		ms, err := cose.Parse(b)
+		if err != nil {
+			return protocol.StatusInvalidCertificate, nil
+		}
+		mf, err := protocol.ParseManifest(ms.Payload)
+		if err != nil {
+			return protocol.StatusInvalidCertificate, nil
+		}
+		if string(mf.AccountID) != string(req.dev.AccountID) {
+			return protocol.StatusInvalidCertificate, nil
+		}
+		key := string(mf.DeviceID)
+		if seenDevices[key] {
+			return protocol.StatusInvalidEnvelope, nil // duplicate device
+		}
+		seenDevices[key] = true
+		if epoch == 0 {
+			epoch = mf.Epoch
+		} else if mf.Epoch != epoch {
+			return protocol.StatusInvalidEnvelope, nil // one epoch per set
+		}
+		if mf.Status > protocol.DeviceStatusExpired {
+			return protocol.StatusInvalidCertificate, nil
+		}
+		if mf.ValidFrom > uint64(now.Unix())+uint64(s.cfg.Skew.Seconds()) {
+			return protocol.StatusInvalidCertificate, nil
+		}
+		set = append(set, &entry{raw: b, cose: ms, mf: mf})
+	}
+	acct, err := s.st.AccountByID(req.dev.AccountID)
+	if err != nil {
+		return protocol.StatusAccountNotFound, nil
+	}
+	rootPub, err := cryptox.ParseMLDSASPKI(acct.RootSPKI)
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	for _, e := range set {
+		kid, err := e.cose.Kid()
+		if err != nil || string(kid) != string(cryptox.Fingerprint(acct.RootSPKI)) {
+			return protocol.StatusInvalidCertificate, nil
+		}
+		if err := e.cose.Verify(rootPub, []byte(cryptox.ExternalAAD), cryptox.ContentType); err != nil {
+			return protocol.StatusInvalidCertificate, nil
+		}
+	}
+	// Epoch must strictly advance on the stored value (§5.3): the set
+	// supersedes everything before it, including the account's own
+	// manifest, and cannot be replayed.
+	if epoch <= acct.ManifestEpoch {
+		return protocol.StatusAuthorizationFailed, nil
+	}
+	// The set must cover every device this relay holds (§5.1): a device
+	// missing from the set would keep a revoked status invisible.
+	devs, err := s.st.Devices(acct.ID)
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	for _, d := range devs {
+		if !seenDevices[string(d.DeviceID)] {
+			return protocol.StatusInvalidEnvelope, nil
+		}
+	}
+	// Legal transitions only (§5.1): active→revoked, active→expired;
+	// revoked and expired devices never return to active. The relay does
+	// not create, edit or merge manifests (§5.1).
+	current := map[string]store.DeviceStatus{}
+	for _, d := range devs {
+		current[string(d.DeviceID)] = d.Status
+	}
+	for _, e := range set {
+		st, ok := current[string(e.mf.DeviceID)]
+		if !ok {
+			return protocol.StatusInvalidEnvelope, nil // unknown device
+		}
+		if e.mf.Status == protocol.DeviceStatusActive && st != store.DeviceActive {
+			return protocol.StatusAuthorizationFailed, nil
+		}
+	}
+	// Store the set, then drop queues for devices that became revoked
+	// (§5.2): their letters are sealed to keys the device no longer holds,
+	// and disclosure to the sender is the client's job.
+	dropped := 0
+	for _, e := range set {
+		if err := s.st.SetManifestStatus(acct.ID, e.mf.DeviceID, store.DeviceStatus(e.mf.Status), e.raw); err != nil {
+			return protocol.StatusInternalError, nil
+		}
+	}
+	for _, e := range set {
+		if e.mf.Status == protocol.DeviceStatusRevoked {
+			if n, err := s.st.DropQueueForDevice(acct.ID, e.mf.DeviceID); err == nil {
+				dropped += n
+			}
+		}
+	}
+	first := set[0].raw
+	if err := s.st.UpdateManifest(acct.ID, first, epoch); err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	if err := s.st.BumpEpoch(acct.RootSPKI, epoch); err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	out := cbor.NewMap(cbor.KV{Key: uint64(0), Val: uint64(dropped)})
+	return protocol.StatusOK, out
 }

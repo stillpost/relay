@@ -371,13 +371,13 @@ func verifyExtras(x Extras) error {
 // The 1.1 capability fields (SPECIFICATION-1.1 §1.4) are optional so older
 // fixtures without them still verify.
 type DescriptorVector struct {
-	DescriptorCOSE string             `json:"descriptor_cose"`
-	ServerID       string             `json:"server_id"`
-	BaseURL        string             `json:"base_url"`
-	CapsCOSE       string             `json:"capabilities_cose,omitempty"`
-	Caps           []uint64           `json:"capabilities,omitempty"`
-	CapsUnknownCOSE string            `json:"capabilities_unknown_cose,omitempty"`
-	CapsUnknown    []uint64           `json:"capabilities_unknown,omitempty"`
+	DescriptorCOSE  string   `json:"descriptor_cose"`
+	ServerID        string   `json:"server_id"`
+	BaseURL         string   `json:"base_url"`
+	CapsCOSE        string   `json:"capabilities_cose,omitempty"`
+	Caps            []uint64 `json:"capabilities,omitempty"`
+	CapsUnknownCOSE string   `json:"capabilities_unknown_cose,omitempty"`
+	CapsUnknown     []uint64 `json:"capabilities_unknown,omitempty"`
 }
 
 // ControlVector carries the control wrapper around a REGISTER request body
@@ -614,8 +614,8 @@ func backupPayloadJSON() map[string]any {
 		"account":       map[string]any{"account_id": ab(48, 0xA1), "root_spki": ab(44, 0xA2), "manifest_epoch": 7},
 		"contacts": []any{map[string]any{
 			"account_id": ab(48, 0xB1), "root_spki": ab(44, 0xB2),
-			"addresses":  map[string]any{"relay.example.test": "sam"},
-			"nickname":   "Sam", "verified": 1, "blocked": 0,
+			"addresses": map[string]any{"relay.example.test": "sam"},
+			"nickname":  "Sam", "verified": 1, "blocked": 0,
 		}},
 		"settings": map[string]any{"appearance.theme": "mocha", "compression.target_kib": 512},
 		"conversations_meta": []any{map[string]any{

@@ -81,6 +81,9 @@ type PrekeyRec struct {
 	ExpiresAt  time.Time
 	Reserved   bool
 	ReservedAt time.Time
+	// LastResort (SPT/1.1 §7): the flagged reusable last-resort prekey.
+	LastResort bool
+	UseCount   int
 }
 
 // QueueItem is a queued opaque peer envelope.
@@ -138,6 +141,9 @@ type Store interface {
 	DeviceByKey(kid []byte) (*Device, error)
 	Devices(accountID []byte) ([]*Device, error)
 	UpdateManifest(accountID []byte, manifestCOSE []byte, epoch uint64) error
+	// SetManifestStatus rewrites one device's stored status and its own
+	// manifest COSE (SPT/1.1 §5.1); every other device column is kept.
+	SetManifestStatus(accountID, deviceID []byte, st DeviceStatus, manifestCOSE []byte) error
 	// SetProfile replaces the profile atomically if seq exceeds the stored
 	// sequence (ErrStale otherwise). keepAvatar retains the stored bytes.
 	SetProfile(accountID, profileCOSE []byte, seq uint64, avatar []byte, keepAvatar bool) error
@@ -160,6 +166,11 @@ type Store interface {
 
 	// Prekeys.
 	AddPrekey(rec *PrekeyRec) error
+	// ReserveLastResort reserves the flagged reusable last-resort prekey
+	// (SPT/1.1 §7.2); RecordLastResortUse counts a delivery against its
+	// lifetime and hourly caps.
+	ReserveLastResort(accountID, deviceID []byte, now time.Time) (*PrekeyRec, error)
+	RecordLastResortUse(accountID, deviceID []byte, now time.Time) (lifetime, hourly int, err error)
 	// ReplacePrekeys swaps the device's unreserved pool for the given
 	// records in one transaction: reserved prekeys (already promised to a
 	// sender) survive, everything unreserved is discarded. Uploads are
@@ -178,6 +189,14 @@ type Store interface {
 	QueueSweep(now time.Time) (int, error)
 	// QueueStats reports live queued entries and bytes for one device.
 	QueueStats(accountID, deviceID []byte, now time.Time) (count int, bytes int64, err error)
+	// DropQueueForDevice deletes every queued letter addressed to one
+	// device and returns how many were discarded (SPT/1.1 §5.2).
+	DropQueueForDevice(accountID, deviceID []byte) (int, error)
+	// BumpEpoch records the highest manifest epoch ever accepted for an
+	// account root; EpochTombstone reads it back (SPT/1.1 §5.3). The row
+	// survives account deletion.
+	BumpEpoch(rootSPKI []byte, epoch uint64) error
+	EpochTombstone(rootSPKI []byte) (uint64, error)
 
 	// Attachment transfers (§14.5).
 	TransferCreate(t *Transfer) error
@@ -212,6 +231,8 @@ type MemStore struct {
 	devicesByKID   map[string]*Device
 	prekeys        map[deviceKey][]*PrekeyRec
 	queue          map[deviceKey][]*QueueItem
+	epochs         map[string]uint64         // root hex -> highest accepted epoch
+	lrUses         map[deviceKey][]time.Time // last-resort deliveries
 	replay         map[string]time.Time
 	transfers      map[string]*Transfer
 	chunks         map[string][]byte // transfer hex + ":" + index
@@ -228,6 +249,8 @@ func NewMemStore() *MemStore {
 		devicesByKID:   map[string]*Device{},
 		prekeys:        map[deviceKey][]*PrekeyRec{},
 		queue:          map[deviceKey][]*QueueItem{},
+		epochs:         map[string]uint64{},
+		lrUses:         map[deviceKey][]time.Time{},
 		replay:         map[string]time.Time{},
 		transfers:      map[string]*Transfer{},
 		chunks:         map[string][]byte{},
@@ -384,6 +407,99 @@ func (s *MemStore) SetDeviceStatus(accountID, deviceID []byte, st DeviceStatus) 
 	return nil
 }
 
+func (s *MemStore) SetManifestStatus(accountID, deviceID []byte, st DeviceStatus, manifestCOSE []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.devices[deviceKey{h(accountID), h(deviceID)}]
+	if !ok {
+		return ErrNotFound
+	}
+	d.Status = st
+	d.ManifestCOSE = manifestCOSE
+	return nil
+}
+
+// ReserveLastResort reserves the flagged reusable last-resort prekey
+// (SPT/1.1 §7.2). One-time prekeys are consumed; this one is not, so a
+// concurrent sender can share it — the use_count and the hourly window
+// exist to bound that reuse, and the caller enforces both caps.
+func (s *MemStore) ReserveLastResort(accountID, deviceID []byte, now time.Time) (*PrekeyRec, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.prekeys[deviceKey{h(accountID), h(deviceID)}] {
+		if p.LastResort && p.ExpiresAt.After(now) {
+			q := *p
+			q.Reserved, q.ReservedAt = true, now
+			return &q, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+// RecordLastResortUse counts one delivery against the flagged key: the
+// lifetime counter that forces rotation at 100 (§7.4) and the hourly
+// window the caller checks against the 30/hour cap.
+func (s *MemStore) RecordLastResortUse(accountID, deviceID []byte, now time.Time) (lifetime, hourly int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := deviceKey{h(accountID), h(deviceID)}
+	var lr *PrekeyRec
+	for _, p := range s.prekeys[k] {
+		if p.LastResort && p.ExpiresAt.After(now) {
+			lr = p
+			break
+		}
+	}
+	if lr == nil {
+		return 0, 0, ErrNotFound
+	}
+	lr.UseCount++
+	uses := append(s.lrUses[k], now)
+	cutoff := now.Add(-time.Hour)
+	keep := uses[:0]
+	hourly = 0
+	for _, t := range uses {
+		if t.After(cutoff) {
+			keep = append(keep, t)
+			hourly++
+		}
+	}
+	s.lrUses[k] = keep
+	return lr.UseCount, hourly, nil
+}
+
+// DropQueueForDevice deletes every queued letter addressed to one device
+// and returns how many were discarded (SPT/1.1 §5.2): a revoked device's
+// queue must never be delivered, and its letters are sealed to its keys.
+func (s *MemStore) DropQueueForDevice(accountID, deviceID []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := deviceKey{h(accountID), h(deviceID)}
+	n := len(s.queue[k])
+	delete(s.queue, k)
+	return n, nil
+}
+
+// BumpEpoch records the highest manifest epoch ever accepted for an
+// account root (SPT/1.1 §5.3). The row survives account deletion.
+func (s *MemStore) BumpEpoch(rootSPKI []byte, epoch uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := h(rootSPKI)
+	if epoch > s.epochs[k] {
+		s.epochs[k] = epoch
+	}
+	return nil
+}
+
+// EpochTombstone returns the highest epoch ever accepted for the root, 0
+// when none was.
+func (s *MemStore) EpochTombstone(rootSPKI []byte) (uint64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.epochs[h(rootSPKI)], nil
+}
+
 // ---------------------------------------------------------------------------
 // Device pairing (§17.1)
 // ---------------------------------------------------------------------------
@@ -538,7 +654,9 @@ func (s *MemStore) ReplacePrekeys(recs []*PrekeyRec) error {
 	dk := deviceKey{h(recs[0].AccountID), h(recs[0].DeviceID)}
 	kept := s.prekeys[dk][:0:0]
 	for _, p := range s.prekeys[dk] {
-		if p.Reserved {
+		// The flagged last-resort key survives pool replacements (SPT/1.1
+		// §7.3): it is neither reserved nor replaced by an upload.
+		if p.Reserved || p.LastResort {
 			kept = append(kept, p)
 		}
 	}
