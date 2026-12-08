@@ -6,10 +6,11 @@
   - Capability-code advertisement plumbing and conformance vectors.
   - SPT-012 backup container vectors (SPBC envelope, recovery phrase,
     dual KDF profiles), verified against the Rust core.
-- The landing page is on its way out of this repository: the
-  specification pages it renders come from the protocol repository and
-  will be served from there (see the protocol repository's changelog
-  for the full SPT/1.1 and errata list).
+- The landing page stays served by the relay at stillpost.dev. Its
+  sources moved to the protocol repository (rendered output is synced
+  in by the protocol's scripts/build-landing.sh). Moving it to its own
+  static host waits for SPT/1.1's DNS relay discovery, which decouples
+  the relay's endpoint from its identity host.
 - Hardening: IPv6 /64 rate-limit keying; security headers on the
   landing pages; delete-log redaction.
 
