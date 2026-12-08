@@ -694,7 +694,9 @@ func (s *MemStore) ReservePrekey(accountID, deviceID []byte, now time.Time) (*Pr
 	dk := deviceKey{h(accountID), h(deviceID)}
 	pool := s.prekeys[dk]
 	for _, p := range pool {
-		if !p.Reserved && now.Before(p.ExpiresAt) {
+		// The flagged last-resort key is never part of the one-time pool
+		// (SPT/1.1 §7.2); it is served by ReserveLastResort alone.
+		if !p.Reserved && !p.LastResort && now.Before(p.ExpiresAt) {
 			p.Reserved = true
 			p.ReservedAt = now
 			cp := *p
