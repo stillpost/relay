@@ -283,13 +283,13 @@
 <h1 id="stillpost-protocol--specification">Stillpost Protocol — Specification</h1>
 <p><strong>Protocol name:</strong> Stillpost Protocol<br />
 <strong>Protocol identifier:</strong> <code>SPT/1</code><br />
-<strong>Specification series:</strong> <code>SPT-001</code> through <code>SPT-017</code><br />
+<strong>Specification series:</strong> <code>SPT-001</code> through <code>SPT-018</code><br />
 <strong>Version:</strong> 1.0<br />
 <strong>Status:</strong> Working normative baseline<br />
 <strong>Date:</strong> 30 November 2026</p>
 <hr />
 <h2 id="abstract">Abstract</h2>
-<p>Stillpost Protocol 1 (<code>SPT/1</code>) defines an interoperable, end-to-end encrypted messaging protocol for Stillpost clients and compatible servers. It specifies account and device identity, registration and handle allocation, public-key certificates, signed and encrypted application envelopes, peer messaging, prekeys, attachments, offline delivery, one-to-one call signalling and media protection, device revocation, backup and recovery, server discovery, migration, federation, extensions, privacy, and conformance.</p>
+<p>Stillpost Protocol 1 (<code>SPT/1</code>) defines an interoperable, end-to-end encrypted messaging protocol for Stillpost clients and compatible servers. It specifies account and device identity, registration and handle allocation, public-key certificates, signed and encrypted application envelopes, peer messaging, prekeys, attachments, offline delivery, one-to-one call signalling and media protection, device revocation, backup and recovery, server discovery, migration, extensions, privacy, and conformance. Cross-relay federation is reserved for registered extensions (§30.3): relays do not relay peer content for each other in this profile.</p>
 <p>The protocol is designed so that a server can authenticate and route traffic without being able to decrypt peer-message content. Client/server control traffic is also encrypted and signed, but it is encrypted to the server because the server must process it. Consequently, a compromised server can read the control-plane information it is authorised to decrypt; it cannot thereby decrypt peer content that is encrypted to a recipient device.</p>
 <p>This specification does not claim universal or absolute safety. Its security depends on uncompromised endpoints, secure private-key handling, correct cryptographic implementations, sound random-number generation, and the security assumptions of the selected algorithms and standards.</p>
 <h2 id="1-conventions-and-terminology">1. Conventions and terminology</h2>
@@ -678,7 +678,7 @@ availability check, not a reservation; registration re-checks atomically
 outer signature the server verifies against the registered device key, so
 control of the private keys is continuously proven without any separate
 ceremony. Device lifecycle changes require account-root-signed manifests
-(§10); a relay MUST NOT treat any credential reset as authority to create new
+(§5, revocation in §17); a relay MUST NOT treat any credential reset as authority to create new
 device keys or replace the account root.</p>
 <h2 id="9-universal-spt-envelope">9. Universal SPT envelope</h2>
 <h3 id="91-requirement">9.1 Requirement</h3>
@@ -1450,7 +1450,7 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>Multi-relay account tests: the same account-root registered on two relays, delivery through the relay hosting both parties, byte-for-byte queue preservation, and rejection of peer envelopes addressed to another relay (§19.2).</li>
 <li>Server migration statement verification and stale-server rejection vectors.</li>
 <li>Backup encryption, wrong-secret rejection, restore, and device re-keying vectors.</li>
-<li>Cross-client interoperability tests among Rust core, Go server, Flutter clients, WebAssembly, and native client bindings.</li>
+<li>Cross-client interoperability tests among the Rust core, the Go server, WebAssembly builds, and native client bindings.</li>
 </ol>
 <h3 id="261-required-end-to-end-acceptance-tests">26.1 Required end-to-end acceptance tests</h3>
 <ul>
@@ -1469,7 +1469,7 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>Register the same account-root on two relays and exchange messages with a relay's users through the account held on that relay.</li>
 <li>Restore an account from an encrypted backup using the recovery secret.</li>
 <li>Verify a total loss of all devices and recovery material cannot be bypassed by server administration.</li>
-<li>Confirm Flutter and native clients interoperate using the same <code>SPT/1</code> fixtures.</li>
+<li>Confirm WebAssembly and native clients interoperate using the same <code>SPT/1</code> fixtures.</li>
 </ul>
 <h2 id="27-protocol-module-map">27. Protocol module map</h2>
 <p>The normative specification is divided into these modules. The modules are independently versioned documents in the same <code>SPT/1</code> series; this consolidated document provides the baseline definitions.</p>
@@ -1598,9 +1598,9 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 <li>The exact SFrame call-context and direction-label conventions, while retaining the RFC-defined SFrame suite and key schedule.</li>
 <li>Federation policy for server discovery, trust updates, and migration races.</li>
 </ul>
-<p>These are profile-completion tasks, not permission to invent incompatible defaults in individual client implementations. A production release MUST publish one frozen set of values and test vectors for all items above.</p>
+<p>These are profile-completion tasks, not permission to invent incompatible defaults in individual client implementations. This document is a working baseline: until the frozen set above ships as module text, an implementer MUST treat the reference implementations as the authority for every item listed here and MUST NOT claim full conformance to the series on that basis. A production release MUST publish one frozen set of values and test vectors for all items above.</p>
 <h2 id="30-extension-framework">30. Extension framework</h2>
-<p><code>SPT/1</code> supports formally registered extensions in three scopes. An extension is a numbered, published specification with conformance vectors and a security note. Unregistered or private wire extensions MUST NOT be shipped by a compatible implementation; this is the mechanism that keeps &quot;no private protocol fork&quot; (product plan §12) enforceable.</p>
+<p><code>SPT/1</code> supports formally registered extensions in three scopes. An extension is a numbered, published specification with conformance vectors and a security note. Unregistered or private wire extensions MUST NOT be shipped by a compatible implementation; this is the mechanism that keeps the no-private-protocol-fork rule of the project itself enforceable.</p>
 <h3 id="301-scopes">30.1 Scopes</h3>
 <ol>
 <li><strong>Content extensions</strong> add peer-message content types and inner payload schemas. They are end-to-end encrypted and therefore invisible to servers and federation hops: no server upgrade is required for a content extension to cross the network. Peer content-type identifiers <code>1..63</code> are fixed by this specification series; identifiers <code>64</code> upward are assigned by the extension registry (<code>SPT-017</code>).</li>
@@ -1958,7 +1958,11 @@ code 8 and status code 12 are retired passkey-era codes (§8.1).</p>
 </tr>
 <tr>
 <td>Metadata invisibility</td>
-<td>Not provided</td>
+<td>Not provided: the relay routes on the outer sender and recipient fields of every envelope</td>
+</tr>
+<tr>
+<td>Sender deniability</td>
+<td>Not provided: every peer envelope carries an ML-DSA signature any holder of the bytes can verify and present to a third party</td>
 </tr>
 <tr>
 <td>Recovery after loss of every device and backup</td>

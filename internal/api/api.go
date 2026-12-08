@@ -96,6 +96,10 @@ type Config struct {
 
 	RateMax    int
 	RateWindow time.Duration
+	// TrustProxyIP makes the rate limiter key on the Fly-Client-IP header
+	// supplied by Fly's TLS-terminating proxy instead of RemoteAddr (the
+	// proxy itself). Only set this when running behind that proxy.
+	TrustProxyIP bool
 	// Per-device caps the IP limiter cannot express: it counts requests,
 	// but one SEND request may fan out hundreds of envelopes.
 	SendMax int // peer envelopes per device per window
@@ -145,7 +149,7 @@ func (c *Config) fill() {
 		c.QueueTTL = 7 * 24 * time.Hour
 	}
 	if c.TransferMaxTTL == 0 {
-		c.TransferMaxTTL = 365 * 24 * time.Hour
+		c.TransferMaxTTL = 168 * time.Hour
 	}
 	if c.PrekeyMaxTTL == 0 {
 		c.PrekeyMaxTTL = 14 * 24 * time.Hour
@@ -263,7 +267,7 @@ type request struct {
 
 func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	now := s.cfg.Clock.Now()
-	if !s.limiter.allow(ipOf(r), now) {
+	if !s.limiter.allow(s.ipOf(r), now) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
 	}
@@ -1523,7 +1527,16 @@ func (s *Server) handleStatus(u string) uint64 {
 	return protocol.StatusOK
 }
 
-func ipOf(r *http.Request) string {
+func (s *Server) ipOf(r *http.Request) string {
+	// Behind Fly's proxy (which terminates TLS) RemoteAddr is the proxy,
+	// so every client would share one rate-limit budget. When the operator
+	// opts in, the proxy-supplied Fly-Client-IP header is authoritative;
+	// it is never trusted without the explicit flag.
+	if s.cfg.TrustProxyIP {
+		if v := r.Header.Get("Fly-Client-IP"); v != "" && net.ParseIP(v) != nil {
+			return v
+		}
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -1575,7 +1588,10 @@ func (l *ipLimiter) allowN(ip string, n int, now time.Time) bool {
 	l.hits[ip] = kept
 	if len(l.hits) > 4096 { // crude bound to prevent unbounded growth
 		for k, v := range l.hits {
-			if len(v) == 0 {
+			// Drop empty keys and keys whose newest hit is already outside
+			// the window: otherwise distinct stale addresses accumulate
+			// forever.
+			if len(v) == 0 || !v[len(v)-1].After(cutoff) {
 				delete(l.hits, k)
 			}
 		}

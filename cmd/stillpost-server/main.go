@@ -38,27 +38,28 @@ import (
 
 func main() {
 	var (
-		addr       = flag.String("addr", ":8443", "listen address")
-		dataDir    = flag.String("data", "./data", "data directory for server keys and state")
-		baseURL    = flag.String("base-url", "", "public base URL, e.g. https://spt.example.org")
-		rpID       = flag.String("rp-id", "localhost", "relay host name: TURN realm (§16.7) and TLS certificate common name")
-		certFile   = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
-		keyFile    = flag.String("tls-key", "", "TLS private key PEM")
-		plaintext  = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
-		storeKind  = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
-		turnOn     = flag.Bool("turn", true, "run the STUN/TURN service for calls on the same port over UDP")
-		pushOn     = flag.Bool("push", true, "accept web-push wake-up subscriptions and ping devices with queued mail (§15.7)")
-		pushSubj   = flag.String("push-subject", "", "VAPID contact for push (mailto:..., default: postmaster@<-rp-id>)")
-		quota      = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
-		maxTTL     = flag.Duration("transfer-max-ttl", 365*24*time.Hour, "cap on requested attachment retention, e.g. 720h; packs ask for the cap")
-		rateMax    = flag.Int("rate-max", 0, "requests per IP per minute; 0 keeps the default (240)")
-		ctlMax     = flag.Int("ctl-max", 0, "expensive control ops per device per minute; 0 keeps the default (180)")
-		sendMax    = flag.Int("send-max", 0, "peer envelopes per device per minute; 0 keeps the default (1200)")
-		caps       = flag.String("capabilities", "", "optional relay services advertised in the descriptor, comma-separated codes, e.g. 1 (empty = none)")
-		turnListen = flag.String("turn-listen", "", "UDP host:port for STUN/TURN (default: the listen address); on Fly.io use fly-global-services:3478")
-		turnBind   = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
-		turnPorts  = flag.String("turn-ports", "", "UDP port range for relayed media, e.g. 50000-50100 (default: any)")
-		turnIP     = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
+		addr         = flag.String("addr", ":8443", "listen address")
+		dataDir      = flag.String("data", "./data", "data directory for server keys and state")
+		baseURL      = flag.String("base-url", "", "public base URL, e.g. https://spt.example.org")
+		rpID         = flag.String("rp-id", "localhost", "relay host name: TURN realm (§16.7) and TLS certificate common name")
+		certFile     = flag.String("tls-cert", "", "TLS certificate PEM; auto self-signed when empty")
+		keyFile      = flag.String("tls-key", "", "TLS private key PEM")
+		plaintext    = flag.Bool("plaintext", false, "serve over plain HTTP (development only)")
+		storeKind    = flag.String("store", "sqlite", "state store: sqlite (durable, <data>/relay.db) or memory (tests)")
+		turnOn       = flag.Bool("turn", true, "run the STUN/TURN service for calls on the same port over UDP")
+		pushOn       = flag.Bool("push", true, "accept web-push wake-up subscriptions and ping devices with queued mail (§15.7)")
+		pushSubj     = flag.String("push-subject", "", "VAPID contact for push (mailto:..., default: postmaster@<-rp-id>)")
+		quota        = flag.String("transfer-quota", "64GiB", "attachment storage per account, e.g. 500MiB, 64GiB, 1TiB, or \"unlimited\"")
+		maxTTL       = flag.Duration("transfer-max-ttl", 168*time.Hour, "cap on requested attachment retention; the spec allows the 7-day queue window (168h)")
+		rateMax      = flag.Int("rate-max", 0, "requests per IP per minute; 0 keeps the default (240)")
+		trustProxyIP = flag.Bool("trust-proxy-ip", false, "key rate limiting on the Fly-Client-IP header (set when running behind Fly's TLS-terminating proxy)")
+		ctlMax       = flag.Int("ctl-max", 0, "expensive control ops per device per minute; 0 keeps the default (180)")
+		sendMax      = flag.Int("send-max", 0, "peer envelopes per device per minute; 0 keeps the default (1200)")
+		caps         = flag.String("capabilities", "", "optional relay services advertised in the descriptor, comma-separated codes, e.g. 1 (empty = none)")
+		turnListen   = flag.String("turn-listen", "", "UDP host:port for STUN/TURN (default: the listen address); on Fly.io use fly-global-services:3478")
+		turnBind     = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
+		turnPorts    = flag.String("turn-ports", "", "UDP port range for relayed media, e.g. 50000-50100 (default: any)")
+		turnIP       = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
 	)
 	flag.Parse()
 
@@ -138,6 +139,7 @@ func main() {
 	}
 	if *rateMax > 0 {
 		cfg.RateMax = *rateMax
+		cfg.TrustProxyIP = *trustProxyIP
 	}
 	if *ctlMax > 0 {
 		cfg.CtlMax = *ctlMax

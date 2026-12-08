@@ -214,7 +214,7 @@ func (f *frameWriter) WriteHeader(code int)        { f.status = code }
 func (f *frameWriter) Write(p []byte) (int, error) { return f.buf.Write(p) }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
-	ip := ipOf(r)
+	ip := s.ipOf(r)
 	if !s.limiter.allow(ip, s.cfg.Clock.Now()) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return

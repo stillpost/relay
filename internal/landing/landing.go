@@ -47,6 +47,10 @@ func Install(mux *http.ServeMux) {
 		http.Redirect(w, r, "/clients/", http.StatusMovedPermanently)
 	})
 	mux.HandleFunc("GET /clients/", servePage("/clients/", "clients/"))
+	mux.HandleFunc("GET /privacy", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/privacy/", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET /privacy/", servePage("/privacy/", "privacy/"))
 }
 
 // negotiateFormat picks the rendering a client asked for. ssg publishes the
@@ -111,6 +115,12 @@ func siteFile(w http.ResponseWriter, r *http.Request, urlPrefix, dir string) {
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
+	// /clients/ and /spec/*/ change with the Accept header (html vs markdown
+	// vs plain text); without Vary a shared cache could serve one rendering
+	// to every client.
+	if format != "" {
+		w.Header().Set("Vary", "Accept")
+	}
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	if format != "" {
 		// The same page exists in three renderings; say which one is served

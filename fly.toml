@@ -11,6 +11,7 @@ primary_region = "sin"
 [processes]
   app = """\
     -plaintext \
+    -trust-proxy-ip \
     -base-url=https://stillpost.dev \
     -rp-id=stillpost.dev \
     -transfer-quota=768MiB \

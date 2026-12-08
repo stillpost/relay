@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stillpost — the private messenger that proves it in public</title>
-<meta name="description" content="Stillpost is an end-to-end encrypted messaging system: a formally specified wire protocol with conformance vectors, reference clients, and relays that carry sealed letters and can never read them. Post-quantum cryptography, no phone numbers, self-hostable relays.">
+<meta name="description" content="Stillpost is an end-to-end encrypted messaging system: a fully specified wire protocol with conformance vectors, reference clients, and relays that carry sealed letters and can never read them. Post-quantum cryptography, no phone numbers, self-hostable relays.">
 <meta property="og:title" content="Stillpost — letters only the recipient can open">
-<meta property="og:description" content="End-to-end encrypted messaging: a formally specified wire protocol, post-quantum cryptography, no phone numbers, and relays that can never read a word.">
+<meta property="og:description" content="End-to-end encrypted messaging: a fully specified wire protocol, post-quantum cryptography, no phone numbers, and relays that can never read a word.">
 <meta property="og:url" content="https://stillpost.dev">
 <meta property="og:image" content="https://stillpost.dev/og.png">
 <meta property="og:type" content="website">
@@ -144,7 +144,7 @@
   <div class="hero wrap">
     <div class="kicker">End-to-end encrypted messaging</div>
     <h1>The private messenger that <em>proves it in public</em>.</h1>
-    <p class="lead">Stillpost is an encrypted messaging system built around a formally specified wire protocol, reference clients, and relays that carry sealed correspondence and can never read it. Accounts are cryptographic keys, not phone numbers; relays are infrastructure anyone can operate.</p>
+    <p class="lead">Stillpost is an encrypted messaging system built around a fully specified wire protocol, reference clients, and relays that carry sealed correspondence and can never read it. Accounts are cryptographic keys, not phone numbers; relays are infrastructure anyone can operate.</p>
     <div class="cta">
       <a class="btn primary" href="/spec/">Read the specification</a>
       <a class="btn ghost" href="https://web.stillpost.dev">Open the web client</a>
@@ -168,7 +168,7 @@
       <h2><span class="no">02</span>Security model</h2>
       <div class="cols">
         <div class="card"><h3>Identity is a key</h3><p>An account is its root key. Devices are signed manifests under it. Nothing depends on a phone number, an email address, or a platform account.</p></div>
-        <div class="card"><h3>Relays stay blind</h3><p>A relay verifies transport, routes sealed envelopes, and holds them in queues. It cannot decrypt peer content, and metadata stays minimal by design.</p></div>
+        <div class="card"><h3>Relays stay blind</h3><p>A relay verifies transport, routes sealed envelopes, and holds them in queues. It cannot decrypt peer content. It does see who corresponds with whom: encryption hides the letters, not the addressing.</p></div>
         <div class="card"><h3>Forward secrecy per letter</h3><p>Every peer letter is sealed to a one-time prekey of the recipient device; consumption is single-use and replenished automatically.</p></div>
         <div class="card"><h3>Verification, not trust</h3><p>Safety codes bind to root keys, never to relays. Move between relays, add devices, change providers — verification never needs redoing.</p></div>
       </div>

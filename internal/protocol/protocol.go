@@ -1239,6 +1239,13 @@ type PeerMessage struct {
 	Text               string
 	AttachmentManifest []byte
 	ReplyTo            []byte
+	// Inner identity binding (specification §12.1), additive labels 7..11.
+	// Older senders omit them; a recipient checks them when present.
+	SenderAccountID    []byte
+	SenderDeviceID     []byte
+	RecipientAccountID []byte
+	RecipientDeviceID  []byte
+	MessageID          []byte
 }
 
 // EncodePeerMessage serialises the peer-message payload.
@@ -1259,6 +1266,19 @@ func EncodePeerMessage(p *PeerMessage) ([]byte, error) {
 	}
 	if p.ReplyTo != nil {
 		pairs = append(pairs, cbor.KV{Key: uint64(5), Val: p.ReplyTo})
+	}
+	// Identity labels ride last so encoders that predate them produce
+	// byte-identical output.
+	for _, id := range []struct {
+		key uint64
+		val []byte
+	}{
+		{7, p.SenderAccountID}, {8, p.SenderDeviceID}, {9, p.RecipientAccountID},
+		{10, p.RecipientDeviceID}, {11, p.MessageID},
+	} {
+		if id.val != nil {
+			pairs = append(pairs, cbor.KV{Key: id.key, Val: id.val})
+		}
 	}
 	return cbor.Encode(cbor.NewMap(pairs...))
 }
@@ -1296,6 +1316,31 @@ func ParsePeerMessage(payload []byte) (*PeerMessage, error) {
 	}
 	if v, ok := m.GetUint(5); ok {
 		if p.ReplyTo, err = cbor.AsBytes(v); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := m.GetUint(7); ok {
+		if p.SenderAccountID, err = cbor.AsBytes(v); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := m.GetUint(8); ok {
+		if p.SenderDeviceID, err = cbor.AsBytes(v); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := m.GetUint(9); ok {
+		if p.RecipientAccountID, err = cbor.AsBytes(v); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := m.GetUint(10); ok {
+		if p.RecipientDeviceID, err = cbor.AsBytes(v); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := m.GetUint(11); ok {
+		if p.MessageID, err = cbor.AsBytes(v); err != nil {
 			return nil, err
 		}
 	}

@@ -1,6 +1,4 @@
 # Clients
-title: "Stillpost — clients"
----
 
 Stillpost clients are thin interfaces over one shared Rust core: every
 protocol decision — sealing, verification, groups, calls, attachments — is
@@ -24,11 +22,11 @@ say so.
 | Linux (GTK4) | Native | _Coming soon_ |
 | Linux (Iced) | Native (Rust) | _Coming soon_ |
 | Linux (Qt 6) | Native | _Coming soon_ |
-| iOS | Native (Swift) | _Coming soon_ |
-| Windows | WinUI 3 | _Coming soon_ |
+| iOS | Native (SwiftUI) | _Coming soon_ |
+| Windows | Native | _Coming soon_ |
 
-Ports arrive in the order above as they reach release quality; their
-repositories open with the releases. The shared core, the protocol crate,
-and the conformance vectors they all build against live in
-[client-core](https://github.com/stillpost/client-core) and
-[protocol](https://github.com/stillpost/protocol).
+Ports are built in the priority order above. Private repositories are not
+linked because they are not published; they become available when their
+port ships.
+
+The protocol logic and the storage layer live in [client-core](https://github.com/stillpost/client-core) and [protocol](https://github.com/stillpost/protocol).

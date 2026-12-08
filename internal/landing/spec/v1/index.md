@@ -2,7 +2,7 @@
 
 **Protocol name:** Stillpost Protocol  
 **Protocol identifier:** `SPT/1`  
-**Specification series:** `SPT-001` through `SPT-017`  
+**Specification series:** `SPT-001` through `SPT-018`  
 **Version:** 1.0  
 **Status:** Working normative baseline  
 **Date:** 30 November 2026
@@ -11,7 +11,7 @@
 
 ## Abstract
 
-Stillpost Protocol 1 (`SPT/1`) defines an interoperable, end-to-end encrypted messaging protocol for Stillpost clients and compatible servers. It specifies account and device identity, registration and handle allocation, public-key certificates, signed and encrypted application envelopes, peer messaging, prekeys, attachments, offline delivery, one-to-one call signalling and media protection, device revocation, backup and recovery, server discovery, migration, federation, extensions, privacy, and conformance.
+Stillpost Protocol 1 (`SPT/1`) defines an interoperable, end-to-end encrypted messaging protocol for Stillpost clients and compatible servers. It specifies account and device identity, registration and handle allocation, public-key certificates, signed and encrypted application envelopes, peer messaging, prekeys, attachments, offline delivery, one-to-one call signalling and media protection, device revocation, backup and recovery, server discovery, migration, extensions, privacy, and conformance. Cross-relay federation is reserved for registered extensions (§30.3): relays do not relay peer content for each other in this profile.
 
 The protocol is designed so that a server can authenticate and route traffic without being able to decrypt peer-message content. Client/server control traffic is also encrypted and signed, but it is encrypted to the server because the server must process it. Consequently, a compromised server can read the control-plane information it is authorised to decrypt; it cannot thereby decrypt peer content that is encrypted to a recipient device.
 
@@ -394,7 +394,7 @@ Every subsequent operation arrives in a signed and encrypted envelope whose
 outer signature the server verifies against the registered device key, so
 control of the private keys is continuously proven without any separate
 ceremony. Device lifecycle changes require account-root-signed manifests
-(§10); a relay MUST NOT treat any credential reset as authority to create new
+(§5, revocation in §17); a relay MUST NOT treat any credential reset as authority to create new
 device keys or replace the account root.
 
 ## 9. Universal SPT envelope
@@ -1133,7 +1133,7 @@ The reference test suite MUST include at least:
 15. Multi-relay account tests: the same account-root registered on two relays, delivery through the relay hosting both parties, byte-for-byte queue preservation, and rejection of peer envelopes addressed to another relay (§19.2).
 16. Server migration statement verification and stale-server rejection vectors.
 17. Backup encryption, wrong-secret rejection, restore, and device re-keying vectors.
-18. Cross-client interoperability tests among Rust core, Go server, Flutter clients, WebAssembly, and native client bindings.
+18. Cross-client interoperability tests among the Rust core, the Go server, WebAssembly builds, and native client bindings.
 
 ### 26.1 Required end-to-end acceptance tests
 
@@ -1152,7 +1152,7 @@ The reference test suite MUST include at least:
 - Register the same account-root on two relays and exchange messages with a relay's users through the account held on that relay.
 - Restore an account from an encrypted backup using the recovery secret.
 - Verify a total loss of all devices and recovery material cannot be bypassed by server administration.
-- Confirm Flutter and native clients interoperate using the same `SPT/1` fixtures.
+- Confirm WebAssembly and native clients interoperate using the same `SPT/1` fixtures.
 
 ## 27. Protocol module map
 
@@ -1225,11 +1225,11 @@ The following details MUST be finalised in the SPT-006 and SPT-012 module text a
 - The exact SFrame call-context and direction-label conventions, while retaining the RFC-defined SFrame suite and key schedule.
 - Federation policy for server discovery, trust updates, and migration races.
 
-These are profile-completion tasks, not permission to invent incompatible defaults in individual client implementations. A production release MUST publish one frozen set of values and test vectors for all items above.
+These are profile-completion tasks, not permission to invent incompatible defaults in individual client implementations. This document is a working baseline: until the frozen set above ships as module text, an implementer MUST treat the reference implementations as the authority for every item listed here and MUST NOT claim full conformance to the series on that basis. A production release MUST publish one frozen set of values and test vectors for all items above.
 
 ## 30. Extension framework
 
-`SPT/1` supports formally registered extensions in three scopes. An extension is a numbered, published specification with conformance vectors and a security note. Unregistered or private wire extensions MUST NOT be shipped by a compatible implementation; this is the mechanism that keeps "no private protocol fork" (product plan §12) enforceable.
+`SPT/1` supports formally registered extensions in three scopes. An extension is a numbered, published specification with conformance vectors and a security note. Unregistered or private wire extensions MUST NOT be shipped by a compatible implementation; this is the mechanism that keeps the no-private-protocol-fork rule of the project itself enforceable.
 
 ### 30.1 Scopes
 
@@ -1444,7 +1444,8 @@ A receiver verifies the envelope (§12.3), then checks four things: that the cha
 | Multi-device identity | Supported through account-root-signed manifests |
 | Device revocation | Supported for future delivery/actions |
 | Full ratchet / post-compromise security | Not provided by this version |
-| Metadata invisibility | Not provided |
+| Metadata invisibility | Not provided: the relay routes on the outer sender and recipient fields of every envelope |
+| Sender deniability | Not provided: every peer envelope carries an ML-DSA signature any holder of the bytes can verify and present to a third party |
 | Recovery after loss of every device and backup | Not provided |
 
 ## Appendix B — Mandatory implementation invariants

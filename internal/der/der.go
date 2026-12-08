@@ -167,6 +167,10 @@ func Parse(data []byte) (Node, []byte, error) {
 		return Node{}, nil, errors.New("der: truncated header")
 	}
 	ib := data[0]
+	if ib&0x1f == 0x1f {
+		// Tag 31 signals the high-tag-number form, which DER forbids.
+		return Node{}, nil, errors.New("der: high-tag-number form not permitted")
+	}
 	// Long-form lengths must be minimal.
 	l := int(data[1])
 	bodyStart := 2
@@ -182,7 +186,19 @@ func Parse(data []byte) (Node, []byte, error) {
 		for i := 0; i < int(n); i++ {
 			v = v<<8 | int(data[2+i])
 		}
-		if v < 128 {
+		// A long form must use the minimal number of octets: 0..256 takes
+		// one, 256..65536 two, and so on. This rejects padded encodings
+		// such as 82 00 80 and values under 128 that have no long form.
+		minOctets := 4
+		switch {
+		case v < 256:
+			minOctets = 1
+		case v < 65536:
+			minOctets = 2
+		case v < 1<<24:
+			minOctets = 3
+		}
+		if n != minOctets {
 			return Node{}, nil, errors.New("der: non-minimal length")
 		}
 		l = v

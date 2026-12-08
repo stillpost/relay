@@ -117,10 +117,15 @@ func (e *Envelope) validate() error {
 	if e.ExpiresAt <= e.CreatedAt {
 		return errors.New("envelope: expires_at must be after created_at")
 	}
-	deviceForm := e.SenderAccountID != nil && e.SenderDeviceID != nil
+	deviceForm := e.SenderAccountID != nil || e.SenderDeviceID != nil
 	serverForm := e.SenderServerID != nil
 	if deviceForm == serverForm {
 		return errors.New("envelope: exactly one sender principal form must be present")
+	}
+	// A partial device sender (account without device or the reverse),
+	// or a server sender carrying stray device labels, must not pass.
+	if deviceForm && !(e.SenderAccountID != nil && e.SenderDeviceID != nil) {
+		return errors.New("envelope: a device sender requires both account and device IDs")
 	}
 	if deviceForm {
 		if len(e.SenderAccountID) != cryptox.FingerprintSize || len(e.SenderDeviceID) != 16 {
@@ -133,6 +138,8 @@ func (e *Envelope) validate() error {
 	if !hasRecipient {
 		return errors.New("envelope: a recipient tuple must be present")
 	}
+	// Recipient forms: account(+device) and account(+server) are both
+	// legitimate — the latter names an account hosted at another relay.
 	if e.RecipientAccountID != nil && len(e.RecipientAccountID) != cryptox.FingerprintSize {
 		return errors.New("envelope: recipient_account_id must be 48 octets")
 	}

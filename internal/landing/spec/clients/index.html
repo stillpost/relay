@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stillpost Protocol</title>
+<title>Stillpost — clients</title>
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='10 94 324 324'%3E%3Cstyle%3E:root%7Bcolor:%234c4f69%7D@media(prefers-color-scheme:dark)%7B:root%7Bcolor:%23cdd6f4%7D%7D%3C/style%3E%3Ccircle cx='172' cy='256' r='154' fill='none' stroke='currentColor' stroke-width='8' stroke-linecap='round' stroke-dasharray='0.5 17' opacity='0.85'/%3E%3Ccircle cx='172' cy='256' r='138' fill='none' stroke='currentColor' stroke-width='6' stroke-linecap='round' stroke-dasharray='0.5 21' opacity='0.5'/%3E%3Ccircle cx='172' cy='256' r='116' fill='none' stroke='currentColor' stroke-width='30'/%3E%3Ccircle cx='172' cy='256' r='80' fill='none' stroke='currentColor' stroke-width='10' opacity='0.55'/%3E%3Ccircle cx='172' cy='256' r='34' fill='%23179299'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/spec/style.css">
@@ -21,14 +21,12 @@
   </div>
 </header>
 <nav class="toc"><div class="toc-inner"><h2>Contents</h2><ul>
-<li><a href="#title-stillpost--clients">title: &quot;Stillpost — clients&quot;</a></li>
 <li><a href="#available">Available</a></li>
 <li><a href="#in-development">In development</a></li>
 </ul>
 </div></nav>
 <main>
 <h1 id="clients">Clients</h1>
-<h2 id="title-stillpost--clients">title: &quot;Stillpost — clients&quot;</h2>
 <p>Stillpost clients are thin interfaces over one shared Rust core: every
 protocol decision — sealing, verification, groups, calls, attachments — is
 made in the core, and the conformance suite holds each port to the same
@@ -96,21 +94,20 @@ say so.</p>
 </tr>
 <tr>
 <td>iOS</td>
-<td>Native (Swift)</td>
+<td>Native (SwiftUI)</td>
 <td><em>Coming soon</em></td>
 </tr>
 <tr>
 <td>Windows</td>
-<td>WinUI 3</td>
+<td>Native</td>
 <td><em>Coming soon</em></td>
 </tr>
 </tbody>
 </table>
-<p>Ports arrive in the order above as they reach release quality; their
-repositories open with the releases. The shared core, the protocol crate,
-and the conformance vectors they all build against live in
-<a href="https://github.com/stillpost/client-core">client-core</a> and
-<a href="https://github.com/stillpost/protocol">protocol</a>.</p>
+<p>Ports are built in the priority order above. Private repositories are not
+linked because they are not published; they become available when their
+port ships.</p>
+<p>The protocol logic and the storage layer live in <a href="https://github.com/stillpost/client-core">client-core</a> and <a href="https://github.com/stillpost/protocol">protocol</a>.</p>
 </main>
 <footer class="site-foot">
   <div class="wrap">
