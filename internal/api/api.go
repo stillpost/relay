@@ -1834,24 +1834,27 @@ func (s *Server) handleManifestUpdate(req *request, body *cbor.Map, now time.Tim
 	if epoch <= acct.ManifestEpoch {
 		return protocol.StatusAuthorizationFailed, nil
 	}
-	// The set must cover every device this relay holds (§5.1): a device
-	// missing from the set would keep a revoked status invisible.
+	// The set must cover every device this relay holds as ACTIVE (§5.1):
+	// a device missing from the set would keep its active status
+	// invisible. Devices held as revoked or expired may be absent — the
+	// relay carries their stored status and manifest forward unchanged,
+	// so a client never needs to enumerate devices it can no longer see.
 	devs, err := s.st.Devices(acct.ID)
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
+	current := map[string]store.DeviceStatus{}
+	storedManifest := map[string][]byte{}
 	for _, d := range devs {
-		if !seenDevices[string(d.DeviceID)] {
+		current[string(d.DeviceID)] = d.Status
+		storedManifest[string(d.DeviceID)] = d.ManifestCOSE
+		if d.Status == store.DeviceActive && !seenDevices[string(d.DeviceID)] {
 			return protocol.StatusInvalidEnvelope, nil
 		}
 	}
 	// Legal transitions only (§5.1): active→revoked, active→expired;
 	// revoked and expired devices never return to active. The relay does
 	// not create, edit or merge manifests (§5.1).
-	current := map[string]store.DeviceStatus{}
-	for _, d := range devs {
-		current[string(d.DeviceID)] = d.Status
-	}
 	for _, e := range set {
 		st, ok := current[string(e.mf.DeviceID)]
 		if !ok {

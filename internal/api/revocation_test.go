@@ -302,3 +302,41 @@ func tryRegister(h *harness, id *testkit.Identity, epoch uint64) (uint64, *cbor.
 	}
 	return h.Do(id, protocol.OpRegister, reg)
 }
+
+func TestManifestUpdateMayOmitRevokedDevice(t *testing.T) {
+	h := newHarness(t)
+	defer h.ts.Close()
+	a, _ := testkit.NewIdentity()
+	b, _ := a.SecondDevice()
+	registerDeviceAs(h, a, 1, 2, false, "")
+	addB, err := b.DeviceAdd(h.nowSec(), 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(b, protocol.OpDeviceAdd, addB); status != protocol.StatusOK {
+		t.Fatalf("device add: %s", protocol.StatusName(status))
+	}
+	// Revoke B with the full set.
+	set, err := a.ManifestSet(3, h.nowSec(), 30*24*time.Hour,
+		[]*testkit.Identity{a, b}, []uint64{protocol.DeviceStatusActive, protocol.DeviceStatusRevoked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(a, protocol.OpManifestUpdate, set); status != protocol.StatusOK {
+		t.Fatalf("revoke: %s", protocol.StatusName(status))
+	}
+	// The next update may omit B entirely: the relay carries its revoked
+	// status and manifest forward (§5.1).
+	refresh, err := a.ManifestSet(4, h.nowSec(), 30*24*time.Hour,
+		[]*testkit.Identity{a}, []uint64{protocol.DeviceStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(a, protocol.OpManifestUpdate, refresh); status != protocol.StatusOK {
+		t.Fatalf("refresh omitting revoked device: %s", protocol.StatusName(status))
+	}
+	// B stays revoked.
+	if status, _ := h.Do(b, protocol.OpFetch, mustEncodeFetch(t)); status != protocol.StatusDeviceRevoked {
+		t.Fatalf("carried-forward status: %s", protocol.StatusName(status))
+	}
+}
