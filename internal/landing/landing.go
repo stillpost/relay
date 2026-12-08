@@ -30,6 +30,7 @@ var specFiles embed.FS
 // the bare root, so API paths and unknown paths behave as before.
 func Install(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		secureHeaders(w)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(index)
@@ -53,6 +54,17 @@ func Install(mux *http.ServeMux) {
 	mux.HandleFunc("GET /privacy/", servePage("/privacy/", "privacy/"))
 }
 
+// secureHeaders sets the framing, sniffing and transport-security headers on
+// every human-facing page. The CSP carries frame-ancestors only — that
+// directive is header-only (a <meta> CSP ignores it), and the pages' own
+// inline styles mean a fuller CSP here would be misleading.
+func secureHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+	w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+}
+
 // negotiateFormat picks the rendering a client asked for. ssg publishes the
 // same page as index.html, index.md and index.txt; the Accept header decides.
 func negotiateFormat(accept string) (ext, contentType string) {
@@ -73,6 +85,7 @@ func negotiateFormat(accept string) (ext, contentType string) {
 // direct extension requests.
 func servePage(urlPrefix, dir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		secureHeaders(w)
 		siteFile(w, r, urlPrefix, dir)
 	}
 }

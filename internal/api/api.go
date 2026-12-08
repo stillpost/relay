@@ -1260,7 +1260,10 @@ func (s *Server) addVerifiedPrekey(accountID, deviceID []byte, signPub *mldsa.Pu
 // Every device of the account holds the root key, so any of them may
 // end the account - the same authority that created it.
 func (s *Server) handleAccountDelete(req *request, now time.Time) (uint64, *cbor.Map) {
-	log.Printf("[api] account delete requested by device %x of account %x", req.dev.DeviceID, req.dev.AccountID)
+	// No account or device identifiers here: this request ends the account,
+	// and echoing its identifiers into persistent logs after erasure would
+	// partially defeat the deletion the user asked for.
+	log.Printf("[api] account delete requested")
 	if err := s.st.DeleteAccount(req.dev.AccountID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return protocol.StatusOK, nil
@@ -1570,16 +1573,32 @@ func (s *Server) ipOf(r *http.Request) string {
 	// so every client would share one rate-limit budget. When the operator
 	// opts in, the proxy-supplied Fly-Client-IP header is authoritative;
 	// it is never trusted without the explicit flag.
+	var ipStr string
 	if s.cfg.TrustProxyIP {
 		if v := r.Header.Get("Fly-Client-IP"); v != "" && net.ParseIP(v) != nil {
-			return v
+			ipStr = v
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	if ipStr == "" {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			return r.RemoteAddr
+		}
+		ipStr = host
 	}
-	return host
+	return limiterKey(ipStr)
+}
+
+// limiterKey buckets an address for rate-limit keying. IPv4 clients keep
+// their full address; IPv6 clients are keyed on their /64 prefix, because
+// a single subscriber normally controls a whole /64 and could otherwise
+// mint unlimited fresh budgets by rotating addresses inside it.
+func limiterKey(ipStr string) string {
+	ip := net.ParseIP(ipStr)
+	if ip == nil || ip.To4() != nil {
+		return ipStr
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
 // ---------------------------------------------------------------------------
