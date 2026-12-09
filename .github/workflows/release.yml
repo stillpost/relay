@@ -20,13 +20,11 @@ permissions:
 
 jobs:
   binaries:
-    # amd64 only: the landing renderer's pinned ssg binary has no
-    # Linux-aarch64 build. arm64 self-hosters build from source or use
-    # the Docker image (which multi-arch covers).
     strategy:
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, arch: amd64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, arch: arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
