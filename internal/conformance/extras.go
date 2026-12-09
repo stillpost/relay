@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"bytes"
 	"time"
@@ -127,6 +128,24 @@ type SPT1_1Vector struct {
 	PeerMessageLastResort string          `json:"peer_message_last_resort"`
 	Sync                  *SyncVector     `json:"sync,omitempty"`
 	Services              *ServicesVector `json:"services,omitempty"`
+	Discovery             []DiscoveryCase `json:"discovery,omitempty"`
+}
+
+// DiscoveryCase covers one SPT/1.1 §13.4 record-parse case. Out is nil
+// when the record set must parse to nothing.
+type DiscoveryCase struct {
+	Name    string        `json:"name"`
+	Records []string      `json:"records"`
+	Out     *DiscoveryOut `json:"out"`
+}
+
+// DiscoveryOut is the parse outcome: the claimed root fingerprint plus
+// whichever role keys the record carried.
+type DiscoveryOut struct {
+	Root     string  `json:"root"`
+	Endpoint *string `json:"endpoint"`
+	Serves   *string `json:"serves"`
+	Label    *string `json:"label"`
 }
 
 // ServicesVector covers the §12 relay-service wire shapes as CBOR
@@ -1068,7 +1087,206 @@ func genSPT1_1(p Party, k *keys) (*SPT1_1Vector, error) {
 	}
 	v.Sync = sync
 	v.Services = genServices()
+	v.Discovery = genDiscovery()
 	return v, nil
+}
+
+// The §13 discovery record parser, mirrored from the Rust core so both
+// implementations agree on the string work (§13.4). The lookup itself is
+// platform code; only this parsing is fixed.
+func parseDiscovery(records []string) *DiscoveryOut {
+	for _, raw := range records {
+		if d := parseDiscoveryOne(raw); d != nil {
+			return d
+		}
+	}
+	return nil
+}
+
+func parseDiscoveryOne(raw string) *DiscoveryOut {
+	root, endpoint, serves, label := "", "", "", ""
+	var rootSet, endpointSet, servesSet, labelSet, first bool = false, false, false, false, true
+	for _, pair := range strings.Fields(raw) {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok {
+			return nil
+		}
+		if first {
+			if k != "v" || v != "spt1" {
+				return nil
+			}
+			first = false
+			continue
+		}
+		switch k {
+		case "root":
+			v = strings.ToLower(v)
+			if len(v) != 96 || !allHex(v) || rootSet {
+				return nil
+			}
+			root, rootSet = v, true
+		case "endpoint":
+			if !validOrigin(v) || endpointSet {
+				return nil
+			}
+			endpoint, endpointSet = v, true
+		case "serves":
+			if !validHost(v) || servesSet {
+				return nil
+			}
+			serves, servesSet = v, true
+		case "label":
+			if v == "" || len(v) > 64 || !allGraphic(v) || labelSet {
+				return nil
+			}
+			label, labelSet = v, true
+		}
+	}
+	if !rootSet || first || (endpointSet && servesSet) {
+		return nil
+	}
+	out := &DiscoveryOut{Root: root}
+	if endpointSet {
+		out.Endpoint = &endpoint
+	}
+	if servesSet {
+		out.Serves = &serves
+	}
+	if labelSet {
+		out.Label = &label
+	}
+	return out
+}
+
+func allHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func allGraphic(s string) bool {
+	for _, r := range s {
+		if r <= ' ' || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func validOrigin(v string) bool {
+	scheme, rest, ok := strings.Cut(v, "://")
+	if !ok || !strings.EqualFold(scheme, "https") {
+		return false
+	}
+	return validHostPort(rest)
+}
+
+func validHostPort(v string) bool {
+	h, p, ok := strings.Cut(v, ":")
+	// Rust's rsplit_once takes the LAST colon; mirror it.
+	if i := strings.LastIndex(v, ":"); i >= 0 {
+		h, p = v[:i], v[i+1:]
+		if p == "" || len(p) > 5 || !allDigits(p) || !validHost(h) {
+			return false
+		}
+		return true
+	}
+	_ = h
+	_ = p
+	_ = ok
+	return validHost(v)
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validHost(v string) bool {
+	if v == "" || len(v) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(v, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+const discoveryRoot = "402eb96376a4d1d95e94fab89ad88cae8c4f30a7cbac077696bcae89cbba39f1e8cf7f79c05a7801d7395c4fa83845af"
+
+// verifyDiscovery re-parses each §13.4 case with the local parser and
+// compares against the vector's recorded outcome.
+func verifyDiscovery(cases []DiscoveryCase) error {
+	for _, c := range cases {
+		got := parseDiscovery(c.Records)
+		switch {
+		case got == nil && c.Out == nil:
+			// both refuse: fine
+		case got != nil && c.Out != nil:
+			if got.Root != c.Out.Root ||
+				strEq(got.Endpoint, c.Out.Endpoint) != nil ||
+				strEq(got.Serves, c.Out.Serves) != nil ||
+				strEq(got.Label, c.Out.Label) != nil {
+				return fmt.Errorf("discovery: case %s parse mismatch", c.Name)
+			}
+		default:
+			return fmt.Errorf("discovery: case %s presence mismatch", c.Name)
+		}
+	}
+	return nil
+}
+
+// strEq reports nil when both pointers agree (both nil, or same value);
+// otherwise a mismatch error for the field name.
+func strEq(got, want *string) error {
+	switch {
+	case got == nil && want == nil:
+		return nil
+	case got != nil && want != nil && *got == *want:
+		return nil
+	default:
+		return errors.New("field mismatch")
+	}
+}
+
+func genDiscovery() []DiscoveryCase {
+	str := func(s string) *string { return &s }
+	cases := []DiscoveryCase{
+		{"forward", []string{"v=spt1 root=" + discoveryRoot + " endpoint=https://relay.example.org"}, &DiscoveryOut{Root: discoveryRoot, Endpoint: str("https://relay.example.org")}},
+		{"forward_extra_keys", []string{"v=spt1 root=" + discoveryRoot + " endpoint=https://relay.example.org future=whatever"}, &DiscoveryOut{Root: discoveryRoot, Endpoint: str("https://relay.example.org")}},
+		{"forward_root_upper", []string{"v=spt1 root=" + strings.ToUpper(discoveryRoot) + " endpoint=https://relay.example.org"}, &DiscoveryOut{Root: discoveryRoot, Endpoint: str("https://relay.example.org")}},
+		{"reverse", []string{"v=spt1 root=" + discoveryRoot + " serves=example.org label=Stillpost"}, &DiscoveryOut{Root: discoveryRoot, Serves: str("example.org"), Label: str("Stillpost")}},
+		{"reverse_no_label", []string{"v=spt1 root=" + discoveryRoot + " serves=example.org"}, &DiscoveryOut{Root: discoveryRoot, Serves: str("example.org")}},
+		{"first_valid_wins", []string{"not a record", "v=spt1 root=" + discoveryRoot + " endpoint=https://relay.example.org"}, &DiscoveryOut{Root: discoveryRoot, Endpoint: str("https://relay.example.org")}},
+		{"missing_version", []string{"root=" + discoveryRoot + " endpoint=https://relay.example.org"}, nil},
+		{"unknown_version", []string{"v=spt2 root=" + discoveryRoot + " endpoint=https://relay.example.org"}, nil},
+		{"bad_root", []string{"v=spt1 root=402e endpoint=https://relay.example.org"}, nil},
+		{"missing_root", []string{"v=spt1 endpoint=https://relay.example.org"}, nil},
+		{"both_roles", []string{"v=spt1 root=" + discoveryRoot + " endpoint=https://relay.example.org serves=example.org"}, nil},
+		{"malformed_endpoint", []string{"v=spt1 root=" + discoveryRoot + " endpoint=relay.example.org"}, nil},
+		{"bad_label", []string{"v=spt1 root=" + discoveryRoot + " serves=example.org label="}, nil},
+		{"no_records", []string{}, nil},
+	}
+	return cases
 }
 
 // SPT/1.1 §8 sync vectors (§8.9): the sync control bodies and responses,
@@ -1133,6 +1351,9 @@ func genSyncVector() (*SyncVector, error) {
 func verifySPT1_1(v *SPT1_1Vector) error {
 	if v == nil {
 		return errors.New("spt1_1: vector missing")
+	}
+	if err := verifyDiscovery(v.Discovery); err != nil {
+		return err
 	}
 	h := func(s string) []byte {
 		b, err := hex.DecodeString(s)
