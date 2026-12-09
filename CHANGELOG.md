@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dark (Mocha) social preview.
+
 - New social-preview image and logo (the landing pages pick the logo up from
   the protocol submodule on the next bump).
 
