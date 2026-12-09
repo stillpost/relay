@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- No changes yet.
+
+## 0.4.1 — 2026-12-10
+
+Audit fixes and the Stillpost Protocol 1.1 padding and primary-relay slices, deployed with the frozen 1.1 landing.
+
+- Landing: a short "what comes after" teaser, and the text says "Stillpost
+  Protocol" instead of "SPT"; the protocol submodule now points at the
+  frozen 1.1 specification, so `/spec/v1.1/` reads Frozen 1.1.
+
 - Dark (Mocha) social preview.
 
 - New social-preview image and logo (the landing pages pick the logo up from
