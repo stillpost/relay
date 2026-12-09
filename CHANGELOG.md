@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New social-preview image and logo (the landing pages pick the logo up from
+  the protocol submodule on the next bump).
+
 - Capability 1 is renamed `ACCOUNT_SYNC` (was `NOTE_TO_SELF_SYNC`) to match
   the spec: the slot is the account's encrypted container, not just
   note-to-self letters. The advertised code is still 1.
