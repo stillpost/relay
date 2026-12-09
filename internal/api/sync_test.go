@@ -324,3 +324,31 @@ func TestRegisterTombstoneDisclosesMinEpoch(t *testing.T) {
 		t.Fatalf("recovery register username: %q %v", username, err)
 	}
 }
+
+// §8.2: a write may not leap more than one window above the stored
+// generation, or above 2^32-1 — otherwise one write at a huge generation
+// would leave every honest write below it (SYNC_CONFLICT forever).
+func TestSyncGenerationJumpBounded(t *testing.T) {
+	h := newHarness(t)
+	defer h.ts.Close()
+	a := syncRegister(t, h, "sync-jump")
+
+	// Empty slot: any generation up to the absolute cap is fine.
+	if status, _ := h.Do(a, protocol.OpSyncPut, syncPutBody(1<<32, syncBlob(0x01, 16))); status != protocol.StatusInvalidEnvelope {
+		t.Fatalf("above the absolute cap: %s", protocol.StatusName(status))
+	}
+	if status, _ := h.Do(a, protocol.OpSyncPut, syncPutBody(5, syncBlob(0x02, 16))); status != protocol.StatusOK {
+		t.Fatalf("first write: %s", protocol.StatusName(status))
+	}
+	// 5 + 16 is the furthest accepted; 5 + 17 is refused and changes nothing.
+	if status, _ := h.Do(a, protocol.OpSyncPut, syncPutBody(5+17, syncBlob(0x03, 16))); status != protocol.StatusInvalidEnvelope {
+		t.Fatalf("jump of 17: %s", protocol.StatusName(status))
+	}
+	if status, _ := h.Do(a, protocol.OpSyncPut, syncPutBody(5+16, syncBlob(0x04, 16))); status != protocol.StatusOK {
+		t.Fatalf("jump of 16: %s", protocol.StatusName(status))
+	}
+	// An honest writer can always continue from where the slot stands.
+	if status, _ := h.Do(a, protocol.OpSyncPut, syncPutBody(5+16+1, syncBlob(0x05, 16))); status != protocol.StatusOK {
+		t.Fatalf("honest next write: %s", protocol.StatusName(status))
+	}
+}

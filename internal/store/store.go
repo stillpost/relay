@@ -169,9 +169,11 @@ type Store interface {
 	AddPrekey(rec *PrekeyRec) error
 	// ReserveLastResort reserves the flagged reusable last-resort prekey
 	// (SPT/1.1 §7.2); RecordLastResortUse counts a delivery against its
-	// lifetime and hourly caps.
+	// lifetime and hourly caps. An offer to a requester that already has one
+	// inside the hour is the same offer, not a new one: repeated lookups by
+	// one account must not burn the caps.
 	ReserveLastResort(accountID, deviceID []byte, now time.Time) (*PrekeyRec, error)
-	RecordLastResortUse(accountID, deviceID []byte, now time.Time) (lifetime, hourly int, err error)
+	RecordLastResortUse(accountID, deviceID, requester []byte, now time.Time) (lifetime, hourly int, err error)
 	// ReplacePrekeys swaps the device's unreserved pool for the given
 	// records in one transaction: reserved prekeys (already promised to a
 	// sender) survive, everything unreserved is discarded. Uploads are
@@ -241,11 +243,11 @@ type MemStore struct {
 	devicesByKID   map[string]*Device
 	prekeys        map[deviceKey][]*PrekeyRec
 	queue          map[deviceKey][]*QueueItem
-	epochs         map[string]uint64         // root hex -> highest accepted epoch
-	lrUses         map[deviceKey][]time.Time // last-resort deliveries
+	epochs         map[string]uint64     // root hex -> highest accepted epoch
+	lrUses         map[deviceKey][]lrUse // last-resort offers
 	replay         map[string]time.Time
 	transfers      map[string]*Transfer
-	chunks         map[string][]byte // transfer hex + ":" + index
+	chunks         map[string][]byte            // transfer hex + ":" + index
 	sync           map[string]map[uint64][]byte // account hex -> generation -> blob (SPT/1.1 §8)
 	pairings       map[string]*Pairing
 	push           map[deviceKey]string
@@ -261,7 +263,7 @@ func NewMemStore() *MemStore {
 		prekeys:        map[deviceKey][]*PrekeyRec{},
 		queue:          map[deviceKey][]*QueueItem{},
 		epochs:         map[string]uint64{},
-		lrUses:         map[deviceKey][]time.Time{},
+		lrUses:         map[deviceKey][]lrUse{},
 		replay:         map[string]time.Time{},
 		transfers:      map[string]*Transfer{},
 		chunks:         map[string][]byte{},
@@ -390,9 +392,29 @@ func (s *MemStore) UpdateManifest(accountID []byte, manifestCOSE []byte, epoch u
 // ErrStale reports a profile sequence that does not advance.
 var ErrStale = errors.New("store: profile sequence must increase")
 
+// lrUse is one last-resort offer: when, and to which requesting account.
+type lrUse struct {
+	at        time.Time
+	requester string
+}
+
 // ErrSyncConflict reports a SYNC_PUT at or below the current generation
 // whose bytes differ from it (SPT/1.1 §8.2).
 var ErrSyncConflict = errors.New("store: sync generation conflicts with the current one")
+
+// ErrSyncGenerationRange reports a SYNC_PUT whose generation lies beyond
+// what a conforming client writes: above SyncMaxGeneration, or more than
+// SyncMaxJump above the stored highest. Without the bound one write at a
+// huge generation would leave every later honest write at or below it.
+var ErrSyncGenerationRange = errors.New("store: sync generation out of range")
+
+// SyncMaxGeneration is the largest generation a slot accepts (2^32 - 1).
+const SyncMaxGeneration = 1<<32 - 1
+
+// SyncMaxJump is how far above the stored highest generation a write may
+// land: the window size, so a client that fell a full window behind can
+// still catch up in one write.
+const SyncMaxJump = 16
 
 // SyncGenerations is the sync-slot window: the most recent generations the
 // relay retains per account (SPT/1.1 §8.4).
@@ -459,7 +481,7 @@ func (s *MemStore) ReserveLastResort(accountID, deviceID []byte, now time.Time) 
 // RecordLastResortUse counts one delivery against the flagged key: the
 // lifetime counter that forces rotation at 100 (§7.4) and the hourly
 // window the caller checks against the 30/hour cap.
-func (s *MemStore) RecordLastResortUse(accountID, deviceID []byte, now time.Time) (lifetime, hourly int, err error) {
+func (s *MemStore) RecordLastResortUse(accountID, deviceID, requester []byte, now time.Time) (lifetime, hourly int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := deviceKey{h(accountID), h(deviceID)}
@@ -473,19 +495,24 @@ func (s *MemStore) RecordLastResortUse(accountID, deviceID []byte, now time.Time
 	if lr == nil {
 		return 0, 0, ErrNotFound
 	}
-	lr.UseCount++
-	uses := append(s.lrUses[k], now)
 	cutoff := now.Add(-time.Hour)
-	keep := uses[:0]
-	hourly = 0
-	for _, t := range uses {
-		if t.After(cutoff) {
-			keep = append(keep, t)
-			hourly++
+	rk := h(requester)
+	keep := make([]lrUse, 0, len(s.lrUses[k])+1)
+	seen := false
+	for _, u := range s.lrUses[k] {
+		if u.at.After(cutoff) {
+			keep = append(keep, u)
+			if u.requester == rk {
+				seen = true
+			}
 		}
 	}
+	if !seen {
+		lr.UseCount++
+		keep = append(keep, lrUse{at: now, requester: rk})
+	}
 	s.lrUses[k] = keep
-	return lr.UseCount, hourly, nil
+	return lr.UseCount, len(keep), nil
 }
 
 // DropQueueForDevice deletes every queued letter addressed to one device
@@ -541,6 +568,9 @@ func (s *MemStore) SyncPut(accountID []byte, generation uint64, blob []byte) (ui
 		if g > highest {
 			highest = g
 		}
+	}
+	if generation > SyncMaxGeneration || (highest > 0 && generation > highest+SyncMaxJump) {
+		return highest, ErrSyncGenerationRange
 	}
 	if highest > 0 {
 		if generation < highest {

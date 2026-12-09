@@ -61,6 +61,7 @@ func main() {
 		turnBind     = flag.String("turn-relay-bind", "", "local address TURN relayed sockets bind to (default 0.0.0.0; on Fly.io fly-global-services)")
 		turnPorts    = flag.String("turn-ports", "", "UDP port range for relayed media, e.g. 50000-50100 (default: any)")
 		turnPrivate  = flag.Bool("turn-allow-private-peers", false, "let TURN relay to loopback/private peer addresses (local development only)")
+		turnHost     = flag.String("turn-host", "", "host name advertised in STUN/TURN URLs (default: the -base-url host); set when the relay endpoint differs from the identity host (SPT/1.1 §13)")
 		turnIP       = flag.String("turn-ip", "", "public IP that TURN relays through (default: the listen host, or 127.0.0.1)")
 	)
 	flag.Parse()
@@ -174,6 +175,9 @@ func main() {
 		advertise := ip
 		if u, err := url.Parse(*baseURL); err == nil && u.Hostname() != "" {
 			advertise = u.Hostname()
+		}
+		if *turnHost != "" {
+			advertise = *turnHost
 		}
 		o := ice.Options{Listen: *addr, RelayIP: ip, Realm: *rpID, AdvertiseHost: advertise, RelayBind: *turnBind, AllowPrivatePeers: *turnPrivate}
 		if *turnListen != "" {

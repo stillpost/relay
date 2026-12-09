@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS epochs (
 CREATE TABLE IF NOT EXISTS last_resort_uses (
 	account BLOB NOT NULL,
 	device BLOB NOT NULL,
-	ts INTEGER NOT NULL
+	ts INTEGER NOT NULL,
+	requester BLOB
 );
 CREATE INDEX IF NOT EXISTS last_resort_window ON last_resort_uses (account, device, ts);
 CREATE TABLE IF NOT EXISTS queue (
@@ -145,6 +146,7 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 	for _, stmt := range []string{
 		`ALTER TABLE prekeys ADD COLUMN last_resort INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE prekeys ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE last_resort_uses ADD COLUMN requester BLOB`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !contains(err.Error(), "duplicate column") {
 			db.Close()
@@ -342,8 +344,18 @@ func (s *SQLiteStore) ReplacePrekeys(recs []*PrekeyRec) error {
 		}
 	}
 	for _, rec := range recs {
+		if rec.LastResort {
+			// SPT/1.1 §7.4: at most one last-resort prekey per device is
+			// held; a newly uploaded flagged record replaces the previous
+			// one outright (the device keeps the old private half only for
+			// its letters' retention window).
+			if _, err := tx.Exec(`DELETE FROM prekeys WHERE account = ? AND device = ? AND last_resort = 1 AND prekey_id != ?`,
+				rec.AccountID, rec.DeviceID, rec.PrekeyID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(`INSERT INTO prekeys (account, device, prekey_id, spki, created, expires, last_resort) VALUES (?,?,?,?,?,?,?)
-			ON CONFLICT(account, device, prekey_id) DO UPDATE SET expires = excluded.expires WHERE last_resort = 0`,
+			ON CONFLICT(account, device, prekey_id) DO UPDATE SET expires = excluded.expires WHERE excluded.last_resort = 1 OR last_resort = 0`,
 			rec.AccountID, rec.DeviceID, rec.PrekeyID, rec.SPKI, ns(rec.CreatedAt), ns(rec.ExpiresAt), b2i(rec.LastResort)); err != nil {
 			return err
 		}
@@ -711,17 +723,31 @@ func (s *SQLiteStore) ReserveLastResort(accountID, deviceID []byte, now time.Tim
 // RecordLastResortUse counts one delivery against the flagged key: the
 // lifetime counter that forces rotation at 100 (§7.4) and the hourly
 // window the caller checks against the 30/hour cap.
-func (s *SQLiteStore) RecordLastResortUse(accountID, deviceID []byte, now time.Time) (lifetime int, hourly int, err error) {
+func (s *SQLiteStore) RecordLastResortUse(accountID, deviceID, requester []byte, now time.Time) (lifetime int, hourly int, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, 0, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`UPDATE prekeys SET use_count = use_count + 1
-		WHERE account = ? AND device = ? AND last_resort = 1`, accountID, deviceID); err != nil {
+	// The same requester asking again inside the hour is the same offer.
+	var already int
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM last_resort_uses WHERE account = ? AND device = ? AND requester = ? AND ts > ?`,
+		accountID, deviceID, requester, ns(now.Add(-time.Hour))).Scan(&already); err != nil {
 		return 0, 0, err
 	}
-	if _, err = tx.Exec(`INSERT INTO last_resort_uses (account, device, ts) VALUES (?,?,?)`, accountID, deviceID, ns(now)); err != nil {
+	if already == 0 {
+		if _, err = tx.Exec(`UPDATE prekeys SET use_count = use_count + 1
+			WHERE account = ? AND device = ? AND last_resort = 1`, accountID, deviceID); err != nil {
+			return 0, 0, err
+		}
+		if _, err = tx.Exec(`INSERT INTO last_resort_uses (account, device, ts, requester) VALUES (?,?,?,?)`, accountID, deviceID, ns(now), requester); err != nil {
+			return 0, 0, err
+		}
+	}
+	// The table only feeds the one-hour window below; the lifetime count
+	// lives on the prekey row's use_count. Prune rows older than the
+	// window so it cannot grow without bound.
+	if _, err = tx.Exec(`DELETE FROM last_resort_uses WHERE ts < ?`, ns(now.Add(-time.Hour))); err != nil {
 		return 0, 0, err
 	}
 	if err = tx.QueryRow(`SELECT use_count FROM prekeys WHERE account = ? AND device = ? AND last_resort = 1`, accountID, deviceID).Scan(&lifetime); err != nil {
@@ -784,6 +810,9 @@ func (s *SQLiteStore) SyncPut(accountID []byte, generation uint64, blob []byte) 
 	err = tx.QueryRow(`SELECT COALESCE(MAX(generation), 0) FROM sync_slots WHERE account = ?`, accountID).Scan(&highest)
 	if err != nil {
 		return 0, err
+	}
+	if generation > SyncMaxGeneration || (highest > 0 && generation > highest+SyncMaxJump) {
+		return highest, ErrSyncGenerationRange
 	}
 	if highest > 0 {
 		if generation < highest {

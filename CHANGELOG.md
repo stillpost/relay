@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Last-resort offers are counted per requesting account, so repeated `LOOKUP`s by one account no longer burn the 30/hour and 100/key caps.
+- `SYNC_PUT` refuses generations above 2^32 − 1 or more than 16 above the stored highest (`INVALID_ENVELOPE`).
+- Audit fixes: `MANIFEST_UPDATE` enforces the §6.4 validity rules
+  (non-empty, not lapsed, at most 30 days) and runs under the same lock
+  as `DEVICE_ADD`; a revoked device no longer blocks `DEVICE_ADD`;
+  flagged last-resort prekeys get no longer TTL ceiling than the one-time
+  pool; a new flagged record replaces the old one; `last_resort_uses`
+  is pruned to the one-hour window.
+
 - SPT/1.1 §10 metadata padding: the bucket ladder (1024 then ×1.4, exact
   integer arithmetic), letter content label 13 (zero-octet padding,
   always on, every content type), and attachment manifest label 19

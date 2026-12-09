@@ -999,22 +999,11 @@ func (s *Server) handleUnregisteredDeviceAdd(w http.ResponseWriter, req *request
 		reply(protocol.StatusAuthorizationFailed, nil)
 		return
 	}
-	// SPT/1.1 §5.1: while any device of the account is revoked the
-	// account is damaged; a new device may not join through DEVICE_ADD.
-	// Return to an all-active account is §17.1 re-pairing's job. The
-	// epoch tombstone likewise blocks stale re-registration of the
-	// account root itself.
-	existingDevs, derr := s.st.Devices(acct.ID)
-	if derr != nil {
-		reply(protocol.StatusInternalError, nil)
-		return
-	}
-	for _, d := range existingDevs {
-		if d.Status == store.DeviceRevoked {
-			reply(protocol.StatusAuthorizationFailed, nil)
-			return
-		}
-	}
+	// A revoked device does not block pairing: replacing a compromised
+	// device end to end is the point of §5 (frozen §17.2 freeze note). The
+	// revoked device keeps its stored status and manifest; the new
+	// device's manifest advances the epoch by exactly one, and the epoch
+	// tombstone blocks stale re-registration of the account root itself.
 	if tomb, err := s.st.EpochTombstone(acct.RootSPKI); err == nil && mf.Epoch <= tomb {
 		reply(protocol.StatusAuthorizationFailed, nil)
 		return
@@ -1089,10 +1078,10 @@ func (s *Server) handleLookup(req *request, body *cbor.Map, now time.Time) (uint
 	// prekey to a second sender could silently drop the first sender's
 	// letter. Stale reserved rows expire with their prekeys (§13.1); the
 	// real exhaustion fix is the last-resort prekey, queued for SPT/1.1.
-	return s.lookupBundle(acct, now)
+	return s.lookupBundle(acct, req.dev.AccountID, now)
 }
 
-func (s *Server) lookupBundle(acct *store.Account, now time.Time) (uint64, *cbor.Map) {
+func (s *Server) lookupBundle(acct *store.Account, requester []byte, now time.Time) (uint64, *cbor.Map) {
 	devs, err := s.st.Devices(acct.ID)
 	if err != nil {
 		return protocol.StatusInternalError, nil
@@ -1121,7 +1110,7 @@ func (s *Server) lookupBundle(acct *store.Account, now time.Time) (uint64, *cbor
 			// count the delivery against the caps. A target past either
 			// cap gets no prekey: the sender's seal fails
 			// PREKEYS_EXHAUSTED, exactly as before SPT/1.1.
-			if lifetime, hourly, err := s.st.RecordLastResortUse(acct.ID, d.DeviceID, now); err == nil &&
+			if lifetime, hourly, err := s.st.RecordLastResortUse(acct.ID, d.DeviceID, requester, now); err == nil &&
 				lifetime <= lastResortLifetimeCap && hourly <= lastResortHourlyCap {
 				entry.PrekeyID = pk.PrekeyID
 				entry.PrekeySPKI = pk.SPKI
@@ -1308,12 +1297,10 @@ func (s *Server) verifyPrekeyRec(rs *cose.Sign1, signPub *mldsa.PublicKey, expec
 	if rec.ExpiresAt <= rec.CreatedAt {
 		return nil, errors.New("api: prekey expiry must follow creation")
 	}
+	// The flagged last-resort prekey gets no longer ceiling than the
+	// one-time pool (SPT/1.1 §7.5); the device rotates it after 24 hours
+	// and the relay stops offering it after 100 offers.
 	maxTTL := s.cfg.PrekeyMaxTTL
-	if rec.LastResort == 1 {
-		// The flagged last-resort prekey outlives the one-time pool by
-		// design (SPT/1.1 §7.1); it is still bounded.
-		maxTTL *= 4
-	}
 	if rec.ExpiresAt > uint64(now.Add(maxTTL).Unix()) {
 		return nil, errors.New("api: prekey validity exceeds the maximum")
 	}
@@ -1806,6 +1793,9 @@ func (l *ipLimiter) allowN(ip string, n int, now time.Time) bool {
 // Last-resort caps (SPT/1.1 §7.4): 30 deliveries per target per hour;
 // the flagged key is rotated at 100 reuses. Relays may lower them.
 const (
+	// manifestMaxValidity is the §6.4 bound: 30 days, in seconds.
+	manifestMaxValidity = 30 * 24 * 3600
+
 	lastResortHourlyCap   = 30
 	lastResortLifetimeCap = 100
 )
@@ -1823,11 +1813,15 @@ func (s *Server) manifestExpired(accountID []byte, now time.Time) (bool, error) 
 	}
 	ms, err := cose.Parse(acct.ManifestCOSE)
 	if err != nil {
-		return false, err
+		// Fail closed (SPT/1.1 §6.2): a manifest this relay cannot parse
+		// cannot be trusted to be current, and "not expired" would let an
+		// undecodable account keep sending. The client repairs it by
+		// publishing a fresh set, which is always accepted.
+		return true, nil
 	}
 	mf, err := protocol.ParseManifest(ms.Payload)
 	if err != nil {
-		return false, err
+		return true, nil
 	}
 	return uint64(now.Unix()) > mf.ValidUntil, nil
 }
@@ -1860,6 +1854,9 @@ func (s *Server) handleSyncPut(req *request, body *cbor.Map, now time.Time) (uin
 	stored, err := s.st.SyncPut(req.dev.AccountID, gen, blob)
 	if errors.Is(err, store.ErrSyncConflict) {
 		return protocol.StatusSyncConflict, nil
+	}
+	if errors.Is(err, store.ErrSyncGenerationRange) {
+		return protocol.StatusInvalidEnvelope, nil
 	}
 	if err != nil {
 		return protocol.StatusInternalError, nil
@@ -1949,8 +1946,19 @@ func (s *Server) handleManifestUpdate(req *request, body *cbor.Map, now time.Tim
 		if mf.ValidFrom > uint64(now.Unix())+uint64(s.cfg.Skew.Seconds()) {
 			return protocol.StatusInvalidCertificate, nil
 		}
+		// §6.4: a self-declared validity interval above 30 days is
+		// refused, and an interval that is empty or already lapsed
+		// could never un-expire the account.
+		if mf.ValidUntil <= mf.ValidFrom || mf.ValidUntil-mf.ValidFrom > manifestMaxValidity ||
+			mf.ValidUntil+uint64(s.cfg.Skew.Seconds()) < uint64(now.Unix()) {
+			return protocol.StatusInvalidCertificate, nil
+		}
 		set = append(set, &entry{raw: b, cose: ms, mf: mf})
 	}
+	// Serialise with DEVICE_ADD and other updates: the epoch check, the
+	// coverage check and the stores below are one read-modify-write.
+	s.pairMu.Lock()
+	defer s.pairMu.Unlock()
 	acct, err := s.st.AccountByID(req.dev.AccountID)
 	if err != nil {
 		return protocol.StatusAccountNotFound, nil

@@ -5,6 +5,7 @@ package api_test
 // tombstone (§5.3), and the flagged last-resort prekey (§7).
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -32,8 +33,9 @@ func registerDeviceAs(h *harness, id *testkit.Identity, epoch uint64, prekeys in
 		recs = append(recs, rec)
 	}
 	if lastResort {
-		// 45 days: within the flagged key's 4x ceiling over the 14-day cap.
-		rec, err := id.NewPrekeyFlagged(h.nowSec(), 45*24*time.Hour)
+		// 10 days: within the one-time maximum, which the flagged key
+		// does not exceed (§7.5).
+		rec, err := id.NewPrekeyFlagged(h.nowSec(), 10*24*time.Hour)
 		if err != nil {
 			h.t.Fatal(err)
 		}
@@ -216,27 +218,46 @@ func TestLastResortPrekeyServesWhenPoolEmpty(t *testing.T) {
 }
 
 func TestLastResortHourlyCap(t *testing.T) {
-	h := newHarness(t, func(c *api.Config) { c.LookupMax = 10_000 })
+	h := newHarness(t, func(c *api.Config) { c.LookupMax = 10_000; c.RateMax = 10_000 })
 	defer h.ts.Close()
 	a, _ := testkit.NewIdentity()
 	handle := registerDeviceAs(h, a, 1, 0, true, "lrc")
 
-	// Thirty deliveries within the hour are allowed; the 31st gets no
-	// prekey at all (§7.4).
-	for i := 0; i < 30; i++ {
-		_, body := h.lookupAs(a, a, handle)
-		e := lookupEntry(t, body)
-		if !e.LastResort {
-			t.Fatalf("lookup %d: expected flagged prekey", i)
+	// Thirty distinct senders within the hour are offered the key; the
+	// 31st gets no prekey at all (§7.2). Offers are counted per requesting
+	// account, so the cap bounds how many senders can use the reduced path.
+	var last *testkit.Identity
+	for i := 0; i < 31; i++ {
+		r, _ := testkit.NewIdentity()
+		registerDeviceAs(h, r, 1, 0, false, fmt.Sprintf("lrq%d", i))
+		last = r
+		_, body := h.lookupAs(r, a, handle)
+		_, _, _, _, _, entries, _, _, err := protocol.ParseLookupResponse(body)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("lookup %d: %v", i, err)
+		}
+		if i < 30 && entries[0].PrekeyID == nil {
+			t.Fatalf("lookup %d: expected the flagged prekey", i)
+		}
+		if i == 30 && entries[0].PrekeyID != nil {
+			t.Fatal("31st distinct sender in the hour must not be offered a prekey")
 		}
 	}
-	_, body := h.lookupAs(a, a, handle)
-	_, _, _, _, _, entries, _, _, err := protocol.ParseLookupResponse(body)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("lookup: %v", err)
-	}
-	if entries[0].PrekeyID != nil {
-		t.Fatal("31st delivery in the hour must not hand out a prekey")
+	_ = last
+}
+
+// Repeated lookups by one requester are one offer (§7.2): hammering LOOKUP
+// cannot burn a victim's last-resort caps.
+func TestLastResortRepeatLookupsCountOnce(t *testing.T) {
+	h := newHarness(t, func(c *api.Config) { c.LookupMax = 10_000 })
+	defer h.ts.Close()
+	a, _ := testkit.NewIdentity()
+	handle := registerDeviceAs(h, a, 1, 0, true, "lrr")
+	for i := 0; i < 150; i++ {
+		_, body := h.lookupAs(a, a, handle)
+		if e := lookupEntry(t, body); !e.LastResort {
+			t.Fatalf("lookup %d: one requester's repeats must not exhaust the caps", i)
+		}
 	}
 }
 
@@ -338,5 +359,83 @@ func TestManifestUpdateMayOmitRevokedDevice(t *testing.T) {
 	// B stays revoked.
 	if status, _ := h.Do(b, protocol.OpFetch, mustEncodeFetch(t)); status != protocol.StatusDeviceRevoked {
 		t.Fatalf("carried-forward status: %s", protocol.StatusName(status))
+	}
+}
+
+// §6.4: a manifest set whose validity interval exceeds 30 days is refused.
+func TestManifestUpdateRefusesOverlongValidity(t *testing.T) {
+	h := newHarness(t)
+	defer h.ts.Close()
+	a, _ := testkit.NewIdentity()
+	registerDeviceAs(h, a, 1, 2, false, "")
+	set, err := a.ManifestSet(2, h.nowSec(), 31*24*time.Hour,
+		[]*testkit.Identity{a}, []uint64{protocol.DeviceStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(a, protocol.OpManifestUpdate, set); status != protocol.StatusInvalidCertificate {
+		t.Fatalf("31-day validity: %s", protocol.StatusName(status))
+	}
+	ok, err := a.ManifestSet(2, h.nowSec(), 30*24*time.Hour,
+		[]*testkit.Identity{a}, []uint64{protocol.DeviceStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(a, protocol.OpManifestUpdate, ok); status != protocol.StatusOK {
+		t.Fatalf("30-day validity: %s", protocol.StatusName(status))
+	}
+}
+
+// A revoked device must not strand the account: a replacement joins
+// through DEVICE_ADD at the next epoch while the revoked device stays
+// revoked (frozen §17.2 freeze note: replaced end to end, not merely
+// revoked).
+func TestDeviceAddAfterRevocation(t *testing.T) {
+	h := newHarness(t)
+	defer h.ts.Close()
+	a, _ := testkit.NewIdentity()
+	b, _ := a.SecondDevice()
+	c, _ := a.SecondDevice()
+	registerDeviceAs(h, a, 1, 2, false, "")
+	addB, err := b.DeviceAdd(h.nowSec(), 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(b, protocol.OpDeviceAdd, addB); status != protocol.StatusOK {
+		t.Fatalf("device add B: %s", protocol.StatusName(status))
+	}
+	set, err := a.ManifestSet(3, h.nowSec(), 30*24*time.Hour,
+		[]*testkit.Identity{a, b}, []uint64{protocol.DeviceStatusActive, protocol.DeviceStatusRevoked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(a, protocol.OpManifestUpdate, set); status != protocol.StatusOK {
+		t.Fatalf("revoke B: %s", protocol.StatusName(status))
+	}
+	addC, err := c.DeviceAdd(h.nowSec(), 4, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(c, protocol.OpDeviceAdd, addC); status != protocol.StatusOK {
+		t.Fatalf("device add C after revoking B: %s", protocol.StatusName(status))
+	}
+	if status, _ := h.Do(b, protocol.OpFetch, mustEncodeFetch(t)); status != protocol.StatusDeviceRevoked {
+		t.Fatalf("B after C joined: %s", protocol.StatusName(status))
+	}
+}
+
+// §6.2 fail-closed: a manifest the relay cannot parse counts as expired,
+// so the account is refused everything but MANIFEST_UPDATE until it
+// publishes a fresh set.
+func TestUnparseableManifestCountsAsExpired(t *testing.T) {
+	h := newHarness(t)
+	defer h.ts.Close()
+	a, _ := testkit.NewIdentity()
+	registerDeviceAs(h, a, 1, 2, false, "")
+	if err := h.st.UpdateManifest(a.AccountID, []byte("not a cose blob"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := h.Do(a, protocol.OpFetch, mustEncodeFetch(t)); status != protocol.StatusManifestExpired {
+		t.Fatalf("unparseable manifest fetch: %s", protocol.StatusName(status))
 	}
 }
