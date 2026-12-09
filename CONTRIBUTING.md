@@ -38,14 +38,17 @@ exception:
 
 - **`protocol` carries two tag families.** Crate tags (`v0.1.0`,
   `v0.2.0`, …) track the Rust reference core. Specification tags track
-  the SPT/1 specification itself: the frozen SPT/1 specification is
-  `v1.0.0`, each errata batch is `v1.0.N`. The specification is frozen;
-  it changes only through errata. The next protocol generation (SPT/2)
-  is a rewrite, not an errata.
+  the SPT/1 specification itself, in the spec's own naming: the frozen
+  SPT/1 specification is tagged `SPT/1`, and each errata batch is
+  `SPT/1+errataN`. A specification version is only tagged when it
+  freezes — drafts get no tag (SPT/1.1 is reserved for its freeze).
+  The specification is frozen; it changes only through errata. The next
+  protocol generation (SPT/2) is a rewrite, not an errata.
 - **The 1.x line starts with SPT/2.** Work on SPT/1.x (the 1.1 minor
-  versions) never produces a `v1` tag anywhere except the `protocol`
-  specification tags above. Clients and the relay stay on `0.x` for the
-  whole SPT/1 era. When SPT/2 ships, every repo starts its `v1.0.0`.
+  versions) never produces a `v1` tag anywhere. Clients and the relay
+  stay on `0.x` for the whole SPT/1 era; the `protocol` repo's only
+  `SPT/*` tags are the specification ones above. When SPT/2 ships,
+  every repo starts its `v1.0.0`.
 - Minor versions mark a completed feature slice deployed to production;
   patch versions mark fixes.
 
