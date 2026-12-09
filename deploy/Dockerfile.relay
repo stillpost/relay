@@ -22,4 +22,4 @@ VOLUME /data
 EXPOSE 8443/tcp 8443/udp
 # SPT/1.1 §2: DEVICE_REVOCATION is fully deployed on this relay
 # (op 22, status 28, tombstones, last-resort gating), so it is advertised.
-ENTRYPOINT ["/stillpost-server", "-data", "/data", "-addr", ":8443", "-capabilities", "2"]
+ENTRYPOINT ["/stillpost-server", "-data", "/data", "-addr", ":8443", "-capabilities", "1,2"]
