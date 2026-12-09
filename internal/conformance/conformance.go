@@ -82,7 +82,20 @@ type File struct {
 	CBORVector           string `json:"cbor_vector"`
 	ProfileA             string `json:"profile_a"`
 	ProfileAEnvelopeAAD  string `json:"profile_a_envelope_aad"`
+	RelayPrimary         RelayPrimaryVectors `json:"relay_primary"`
 	Extras
+}
+
+// RelayPrimaryVectors (SPECIFICATION-1.1 §9.4): the rejected forms of the
+// relay.primary value and the reader-side split of the accepted one.
+type RelayPrimaryVectors struct {
+	Bad   []string      `json:"bad"`
+	Split RelayPrimarySplit `json:"split"`
+}
+
+type RelayPrimarySplit struct {
+	ServerID string `json:"server_id"`
+	Host     string `json:"host"`
 }
 
 type keys struct {
@@ -285,6 +298,7 @@ func Generate() (*File, error) {
 		Extras:              extras,
 		ProfileA:            hex.EncodeToString(profile),
 		ProfileAEnvelopeAAD: hex.EncodeToString(profileBad),
+		RelayPrimary:        relayPrimaryVectors(),
 		Generator:           "go", A: a, B: b,
 		BPrekey:              Prekey{Seed: hex.EncodeToString(pkSeed), SPKI: hex.EncodeToString(pkSPKI), SKI: hex.EncodeToString(pkSKI)},
 		ConversationID:       hex.EncodeToString(conv),
@@ -308,8 +322,55 @@ func ProfileRecords() map[string]any {
 	return map[string]any{
 		"name": ProfileName, "description": "Line one.\nLine two — ok.",
 		"url": "https://example.org/z", "com.x": "zoe_a", "org.mastodon": "zoe@example.social",
+		"relay.primary": RelayPrimaryServerID() + "@relay.example.org",
 		"avatar": &protocol.ProfileAvatar{MediaType: "image/webp", Digest: cryptox.Fingerprint([]byte("avatar")), Length: 6},
 	}
+}
+
+// RelayPrimaryServerID is the server id used in the §9 primary-relay
+// vectors: the 96-hex fingerprint of the fixed bytes b"relay".
+func RelayPrimaryServerID() string { return hex.EncodeToString(cryptox.Fingerprint([]byte("relay"))) }
+
+// relayPrimaryVectors mirrors the Rust generator: the §9 rejected forms
+// (same list, same order) and the reader-side split of the accepted value.
+func relayPrimaryVectors() RelayPrimaryVectors {
+	id := RelayPrimaryServerID()
+	var v RelayPrimaryVectors
+	v.Bad = []string{
+		"relay.example.org",
+		id[:94] + "@relay.example.org",
+		id[:95] + "z@relay.example.org",
+		id + "@",
+		id + "@-bad-.example.org",
+		id + "@relay..example.org",
+		id + "@relay.example.org\u0007",
+		id + id + "@relay.example.org",
+	}
+	v.Split.ServerID, v.Split.Host = id, "relay.example.org"
+	return v
+}
+
+// relayPrimaryCheck (SPECIFICATION-1.1 §9.4): the accepted value appears in
+// the verified record and splits on the first @; every rejected form is
+// refused; the port form is accepted (1–5 digits, no range check — the
+// reference validator's behaviour, pinned here).
+func relayPrimaryCheck(p *protocol.Profile, v RelayPrimaryVectors) error {
+	id := RelayPrimaryServerID()
+	if p.Records["relay.primary"] != id+"@relay.example.org" {
+		return errors.New("profile: relay.primary missing from the verified record")
+	}
+	if v.Split.ServerID != id || v.Split.Host != "relay.example.org" {
+		return errors.New("profile: relay.primary split differs")
+	}
+	for _, bad := range v.Bad {
+		if protocol.ValidProfileValue("relay.primary", bad) {
+			return fmt.Errorf("profile: rejected form accepted: %q", bad)
+		}
+	}
+	if !protocol.ValidProfileValue("relay.primary", id+"@relay.example.org:8443") {
+		return errors.New("profile: port form rejected")
+	}
+	return nil
 }
 
 // verifyProfile checks the profile vectors: the valid record verifies under
@@ -327,6 +388,9 @@ func verifyProfile(f *File, rootPub *mldsa.PublicKey) error {
 	p, err := protocol.ParseProfile(s1.Payload)
 	if err != nil {
 		return fmt.Errorf("profile: %w", err)
+	}
+	if err := relayPrimaryCheck(p, f.RelayPrimary); err != nil {
+		return err
 	}
 	if hex.EncodeToString(p.AccountID) != f.A.AccountID || p.Sequence != 3 || p.Records["name"] != ProfileName {
 		return errors.New("profile: contents differ")

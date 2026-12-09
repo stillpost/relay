@@ -1540,6 +1540,13 @@ type Descriptor struct {
 	Capabilities []uint64
 }
 
+// Capability codes (SPECIFICATION-1.1 §1.4).
+const (
+	CapNoteToSelfSync   = 1
+	CapDeviceRevocation = 2
+	CapPrimaryRelay     = 3
+)
+
 // EncodeDescriptor serialises the descriptor payload (before COSE signing).
 func EncodeDescriptor(d *Descriptor) ([]byte, error) {
 	exts := make([]any, 0, len(d.Extensions))
@@ -1663,6 +1670,17 @@ func (d *Descriptor) ProfilePolicyOf() *ProfilePolicy {
 	}
 	p := DefaultProfilePolicy
 	return &p
+}
+
+// HasCapability reports whether the descriptor advertises the capability
+// code (§2.2 label 12).
+func (d *Descriptor) HasCapability(code uint64) bool {
+	for _, c := range d.Capabilities {
+		if c == code {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------

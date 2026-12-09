@@ -78,6 +78,18 @@ func (p *ProfilePolicy) supports(key string) bool {
 	return false
 }
 
+// WithRelayPrimary (SPECIFICATION-1.1 §9.3): a relay advertising the
+// PRIMARY_RELAY capability accepts the relay.primary key as if it were a
+// core key — the operator's extension policy does not gate it. Returns a
+// copy; the receiver is unchanged.
+func (p *ProfilePolicy) WithRelayPrimary() *ProfilePolicy {
+	q := *p
+	if !q.AnyKey && !q.supports("relay.primary") {
+		q.Keys = append(append([]string{}, q.Keys...), "relay.primary")
+	}
+	return &q
+}
+
 func encodeProfilePolicy(p *ProfilePolicy) any {
 	var keys any
 	if p.AnyKey {
@@ -271,6 +283,61 @@ var registeredExtension = map[string]func(string) bool{
 		at := strings.IndexByte(v, '@')
 		return at > 0 && reMastUser.MatchString(v[:at]) && dnsName(v[at+1:])
 	},
+	// The relay this account prefers (SPECIFICATION-1.1 §9): a 96-hex
+	// server id (the designated relay's descriptor server id) at sign,
+	// split on the first @, host optionally with a port. Advisory only.
+	"relay.primary": relayPrimary,
+}
+
+func relayPrimary(v string) bool {
+	at := strings.IndexByte(v, '@')
+	if at <= 0 {
+		return false
+	}
+	id, host := v[:at], v[at+1:]
+	if len(id) != 96 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return hostWithPort(host)
+}
+
+// hostWithPort mirrors the Rust validator: a DNS name, optionally with a
+// port; a port-suffixed hostname-style form is accepted so development
+// relays address themselves that way.
+func hostWithPort(v string) bool {
+	if i := strings.LastIndexByte(v, ':'); i >= 0 {
+		h, p := v[:i], v[i+1:]
+		if p == "" || len(p) > 5 {
+			return false
+		}
+		for j := 0; j < len(p); j++ {
+			if p[j] < '0' || p[j] > '9' {
+				return false
+			}
+		}
+		if dnsName(h) {
+			return true
+		}
+		for _, l := range strings.Split(h, ".") {
+			if l == "" || len(l) > 63 {
+				return false
+			}
+			for j := 0; j < len(l); j++ {
+				c := l[j]
+				if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return dnsName(v)
 }
 
 func dnsName(v string) bool {
@@ -438,3 +505,8 @@ func ParseProfileAvatarRequest(m *cbor.Map) (accountID, digest []byte, err error
 	}
 	return accountID, digest, nil
 }
+
+// ValidProfileValue reports whether a key/value pair satisfies §31.3–§31.5
+// (the value rules without the record context). The §9 primary-relay
+// conformance vectors use it for the rejected forms.
+func ValidProfileValue(k, v string) bool { return validValue(k, v) }

@@ -1200,8 +1200,15 @@ func (s *Server) handleProfilePublish(req *request, body *cbor.Map, now time.Tim
 	if p.IssuedAt > uint64(now.Add(s.cfg.Skew).Unix()) {
 		return reject(protocol.ProfileReasonInvalid, nil)
 	}
-	// 4. Keys and values against the advertised policy.
-	if reason, keys := protocol.ValidateProfile(p, len(s1.Payload), s.keys.Descriptor.ProfilePolicyOf()); reason != "" {
+	// 4. Keys and values against the advertised policy. A relay that
+	// advertises PRIMARY_RELAY (capability 3, §9.3) accepts the
+	// relay.primary key as if it were core, regardless of its own
+	// extension policy.
+	policy := s.keys.Descriptor.ProfilePolicyOf()
+	if s.keys.Descriptor.HasCapability(protocol.CapPrimaryRelay) {
+		policy = policy.WithRelayPrimary()
+	}
+	if reason, keys := protocol.ValidateProfile(p, len(s1.Payload), policy); reason != "" {
 		return reject(reason, keys)
 	}
 	// 5. Avatar bytes bound by digest, length, and type.
