@@ -84,3 +84,10 @@ change what parses. New protocol work goes into `SPECIFICATION-1.1.md`
 as Draft sections and lands in the reference implementations only after
 the text is reviewed. The Appendix registries are normative; new codes,
 keys, and statuses register there first.
+
+## Commit message lint
+
+Every commit is checked: a Conventional Commits subject (`type(scope): description`, at most
+100 characters), a `Signed-off-by` trailer (`git commit -s`) and no `Co-authored-by` trailer.
+Enable the local hook once per clone with `git config core.hooksPath .githooks`; CI runs the same
+rules through `scripts/lint-commits.sh` on every push and pull request.

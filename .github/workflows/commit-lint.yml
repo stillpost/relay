@@ -1,0 +1,33 @@
+name: Commit messages
+
+# Every commit must use a Conventional Commits subject and be signed off.
+# The same rules run locally through .githooks/commit-msg.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Lint commit messages
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            range="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          else
+            before="${{ github.event.before }}"
+            if [ -z "$before" ] || echo "$before" | grep -Eq '^0+$' || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
+              range="${{ github.sha }}^..${{ github.sha }}"
+            else
+              range="$before..${{ github.sha }}"
+            fi
+          fi
+          scripts/lint-commits.sh "$range"
