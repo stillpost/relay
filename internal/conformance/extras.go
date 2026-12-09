@@ -93,6 +93,7 @@ type SPT1_1Vector struct {
 		SigningSPKI string `json:"signing_spki"`
 	} `json:"prekey_flag"`
 	PeerMessageLastResort string `json:"peer_message_last_resort"`
+	Sync                  *SyncVector `json:"sync,omitempty"`
 }
 
 // The plaintext of attachment vectors is a rule, not data, so a vector
@@ -1012,7 +1013,71 @@ func genSPT1_1(p Party, k *keys) (*SPT1_1Vector, error) {
 	v.PrekeyFlag.Ordinary = ordinary
 	v.PrekeyFlag.SigningSPKI = p.SigningSPKI
 	v.PeerMessageLastResort = hex.EncodeToString(pm)
+	sync, err := genSyncVector()
+	if err != nil {
+		return nil, err
+	}
+	v.Sync = sync
 	return v, nil
+}
+
+// SPT/1.1 §8 sync vectors (§8.9): the sync control bodies and responses,
+// plus the seed-profile container round trip through the slot. The blob
+// reuses the backup fixture's seed-profile container (generation 3, §4.8).
+type SyncVector struct {
+	Generation        uint64 `json:"generation"`
+	Blob              string `json:"blob"`
+	PutRequest        string `json:"put_request"`
+	GetRequestLatest  string `json:"get_request_latest"`
+	GetRequestGen     string `json:"get_request_gen"`
+	PutResponse       string `json:"put_response"`
+	GetResponse       string `json:"get_response"`
+	RegisterMinEpoch  string `json:"register_min_epoch"`
+}
+
+func genSyncVector() (*SyncVector, error) {
+	bv, err := genBackup()
+	if err != nil {
+		return nil, err
+	}
+	blob, err := hex.DecodeString(bv.ContainerSeed)
+	if err != nil {
+		return nil, err
+	}
+	gen := bv.Generation
+	enc := func(m *cbor.Map) (string, error) {
+		b, err := cbor.Encode(m)
+		if err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(b), nil
+	}
+	out := &SyncVector{Generation: gen, Blob: bv.ContainerSeed}
+	if out.PutRequest, err = enc(cbor.NewMap(
+		cbor.KV{Key: uint64(0), Val: gen},
+		cbor.KV{Key: uint64(1), Val: blob},
+	)); err != nil {
+		return nil, err
+	}
+	if out.GetRequestLatest, err = enc(cbor.NewMap()); err != nil {
+		return nil, err
+	}
+	if out.GetRequestGen, err = enc(cbor.NewMap(cbor.KV{Key: uint64(0), Val: uint64(1)})); err != nil {
+		return nil, err
+	}
+	if out.PutResponse, err = enc(cbor.NewMap(cbor.KV{Key: uint64(0), Val: gen})); err != nil {
+		return nil, err
+	}
+	if out.GetResponse, err = enc(cbor.NewMap(
+		cbor.KV{Key: uint64(0), Val: gen},
+		cbor.KV{Key: uint64(1), Val: blob},
+	)); err != nil {
+		return nil, err
+	}
+	if out.RegisterMinEpoch, err = enc(cbor.NewMap(cbor.KV{Key: uint64(0), Val: uint64(12)})); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func verifySPT1_1(v *SPT1_1Vector) error {
@@ -1088,6 +1153,129 @@ func verifySPT1_1(v *SPT1_1Vector) error {
 	}
 	if pm.LastResort != 1 {
 		return errors.New("spt1_1: peer message label 12 must be 1")
+	}
+	if err := verifySyncVector(v.Sync); err != nil {
+		return err
+	}
+	return nil
+}
+
+// verifySyncVector checks the §8 sync fixtures (§8.9): the control bodies
+// and responses for SYNC_PUT/SYNC_GET, the REGISTER min-epoch body, and the
+// seed-profile container round trip through the slot.
+func verifySyncVector(v *SyncVector) error {
+	if v == nil {
+		return errors.New("spt1_1: sync vector missing")
+	}
+	if v.Generation == 0 || v.Blob == "" {
+		return errors.New("spt1_1: sync generation/blob missing")
+	}
+	h := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			panic(err)
+		}
+		return b
+	}
+	dec := func(name, s string) (*cbor.Map, error) {
+		raw, err := cbor.Decode(h(s))
+		if err != nil {
+			return nil, fmt.Errorf("spt1_1: sync %s: %w", name, err)
+		}
+		m, err := cbor.AsMap(raw)
+		if err != nil {
+			return nil, fmt.Errorf("spt1_1: sync %s: %w", name, err)
+		}
+		return m, nil
+	}
+	getUint := func(m *cbor.Map, label uint64) uint64 {
+		val, ok := m.GetUint(label)
+		if !ok {
+			panic(fmt.Sprintf("spt1_1: sync label %d missing", label))
+		}
+		u, err := cbor.AsUint(val)
+		if err != nil {
+			panic(err)
+		}
+		return u
+	}
+	getBytes := func(m *cbor.Map, label uint64) []byte {
+		val, ok := m.GetUint(label)
+		if !ok {
+			panic(fmt.Sprintf("spt1_1: sync label %d missing", label))
+		}
+		b, err := cbor.AsBytes(val)
+		if err != nil {
+			panic(err)
+		}
+		return b
+	}
+	put, err := dec("put_request", v.PutRequest)
+	if err != nil {
+		return err
+	}
+	if getUint(put, 0) != v.Generation || !bytes.Equal(getBytes(put, 1), h(v.Blob)) {
+		return errors.New("spt1_1: sync put_request fields differ from the vector")
+	}
+	latest, err := dec("get_request_latest", v.GetRequestLatest)
+	if err != nil {
+		return err
+	}
+	if len(latest.Pairs) != 0 {
+		return errors.New("spt1_1: sync get_request_latest must be empty")
+	}
+	getGen, err := dec("get_request_gen", v.GetRequestGen)
+	if err != nil {
+		return err
+	}
+	if getUint(getGen, 0) != 1 {
+		return errors.New("spt1_1: sync get_request_gen must request generation 1")
+	}
+	putResp, err := dec("put_response", v.PutResponse)
+	if err != nil {
+		return err
+	}
+	if getUint(putResp, 0) != v.Generation {
+		return errors.New("spt1_1: sync put_response generation differs")
+	}
+	getResp, err := dec("get_response", v.GetResponse)
+	if err != nil {
+		return err
+	}
+	if getUint(getResp, 0) != v.Generation || !bytes.Equal(getBytes(getResp, 1), h(v.Blob)) {
+		return errors.New("spt1_1: sync get_response fields differ from the vector")
+	}
+	minEpoch, err := dec("register_min_epoch", v.RegisterMinEpoch)
+	if err != nil {
+		return err
+	}
+	if getUint(minEpoch, 0) == 0 {
+		return errors.New("spt1_1: register_min_epoch body must carry a nonzero epoch")
+	}
+	header, err := backupOpen(v.Blob, backupEntropy())
+	if err != nil {
+		return fmt.Errorf("spt1_1: sync blob does not open with the seed: %w", err)
+	}
+	if header == nil {
+		return errors.New("spt1_1: sync blob payload missing")
+	}
+	// The gen label lives in the (AEAD-protected) header; peek it from the
+	// envelope and rely on backupOpen above for authentication.
+	raw := h(v.Blob)
+	headerVal, _, err := cbor.DecodePrefix(raw[4:])
+	if err != nil {
+		return fmt.Errorf("spt1_1: sync blob header: %w", err)
+	}
+	headerMap, err := cbor.AsMap(headerVal)
+	if err != nil {
+		return fmt.Errorf("spt1_1: sync blob header: %w", err)
+	}
+	genVal, ok := headerMap.GetUint(7)
+	if !ok {
+		return errors.New("spt1_1: sync blob header missing gen label 7")
+	}
+	if gen, err := cbor.AsUint(genVal); err != nil || gen != v.Generation {
+		return errors.New("spt1_1: sync blob gen differs from the vector")
 	}
 	return nil
 }
