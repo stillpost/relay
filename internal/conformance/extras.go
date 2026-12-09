@@ -27,6 +27,7 @@ import (
 	"stillpost/server/internal/cms"
 	"stillpost/server/internal/cose"
 	"stillpost/server/internal/cryptox"
+	"stillpost/server/internal/pad"
 	"stillpost/server/internal/protocol"
 	"stillpost/server/internal/serverkeys"
 )
@@ -74,6 +75,37 @@ type Extras struct {
 	HandleProbe    *HandleProbeVector `json:"handle_probe,omitempty"`
 	Backup         *BackupVector      `json:"backup,omitempty"`
 	SPT1_1         *SPT1_1Vector      `json:"spt1_1,omitempty"`
+	Pad            *PadVector         `json:"pad,omitempty"`
+}
+
+// PadVector covers the SPT/1.1 §10 metadata-padding shapes: the ladder,
+// a padded TEXT content (byte-identical across implementations), and
+// padded attachment last chunks.
+type PadVector struct {
+	Ladder  []uint64        `json:"ladder"`
+	Buckets []PadBucketCase `json:"buckets"`
+	Content PadContent      `json:"content"`
+	Chunks  []PadChunk      `json:"chunks"`
+}
+
+type PadBucketCase struct {
+	In  uint64  `json:"in"`
+	Out *uint64 `json:"out"`
+}
+
+type PadContent struct {
+	BareLen uint64 `json:"bare_len"`
+	Bucket  uint64 `json:"bucket"`
+	PadLen  uint64 `json:"pad_len"`
+	Encoded string `json:"encoded"`
+}
+
+type PadChunk struct {
+	Size         uint64  `json:"size"`
+	PaddedSize   *uint64 `json:"padded_size"`
+	ManifestHash string  `json:"manifest_hash"`
+	Tail         uint64  `json:"tail"`
+	SealedLast   string  `json:"sealed_last"`
 }
 
 // SPT1_1Vector covers the SPT/1.1 wire shapes: the complete root-signed
@@ -92,7 +124,7 @@ type SPT1_1Vector struct {
 		Ordinary    string `json:"ordinary"`
 		SigningSPKI string `json:"signing_spki"`
 	} `json:"prekey_flag"`
-	PeerMessageLastResort string `json:"peer_message_last_resort"`
+	PeerMessageLastResort string      `json:"peer_message_last_resort"`
 	Sync                  *SyncVector `json:"sync,omitempty"`
 }
 
@@ -360,12 +392,18 @@ func generateExtras(p Party, k *keys) (Extras, error) {
 	if x.Backup, err = genBackup(); err != nil {
 		return x, err
 	}
-	x.SPT1_1, err = genSPT1_1(p, k)
+	if x.SPT1_1, err = genSPT1_1(p, k); err != nil {
+		return x, err
+	}
+	x.Pad, err = genPad()
 	return x, err
 }
 
 func verifyExtras(x Extras) error {
 	if err := verifyAttachment(x.Attachment); err != nil {
+		return err
+	}
+	if err := verifyPad(x.Pad); err != nil {
 		return err
 	}
 	if err := verifyKEK(x.KEK); err != nil {
@@ -1025,14 +1063,14 @@ func genSPT1_1(p Party, k *keys) (*SPT1_1Vector, error) {
 // plus the seed-profile container round trip through the slot. The blob
 // reuses the backup fixture's seed-profile container (generation 3, §4.8).
 type SyncVector struct {
-	Generation        uint64 `json:"generation"`
-	Blob              string `json:"blob"`
-	PutRequest        string `json:"put_request"`
-	GetRequestLatest  string `json:"get_request_latest"`
-	GetRequestGen     string `json:"get_request_gen"`
-	PutResponse       string `json:"put_response"`
-	GetResponse       string `json:"get_response"`
-	RegisterMinEpoch  string `json:"register_min_epoch"`
+	Generation       uint64 `json:"generation"`
+	Blob             string `json:"blob"`
+	PutRequest       string `json:"put_request"`
+	GetRequestLatest string `json:"get_request_latest"`
+	GetRequestGen    string `json:"get_request_gen"`
+	PutResponse      string `json:"put_response"`
+	GetResponse      string `json:"get_response"`
+	RegisterMinEpoch string `json:"register_min_epoch"`
 }
 
 func genSyncVector() (*SyncVector, error) {
@@ -1276,6 +1314,202 @@ func verifySyncVector(v *SyncVector) error {
 	}
 	if gen, err := cbor.AsUint(genVal); err != nil || gen != v.Generation {
 		return errors.New("spt1_1: sync blob gen differs from the vector")
+	}
+	return nil
+}
+
+// padLadder is the first 32 ladder buckets (§10.1), exact integer
+// arithmetic shared with the Rust generator.
+func padLadder() []uint64 {
+	ladder := make([]uint64, 0, 32)
+	b := pad.PadBase
+	for i := 0; i < 32; i++ {
+		ladder = append(ladder, b)
+		b = pad.NextBucket(b)
+	}
+	return ladder
+}
+
+func padPtr(v uint64) *uint64 { return &v }
+
+// padVector mirrors the Rust §10 generator: the ladder, a deterministic
+// padded TEXT content, and padded last chunks under a fixed manifest.
+func genPad() (*PadVector, error) {
+	v := &PadVector{Ladder: padLadder()}
+	for _, len := range []uint64{1, 1023, 1024, 1025, 2000, 5000, 70000, 1_000_000, 5_000_000, 20_000_000, 30_000_000} {
+		c := PadBucketCase{In: len}
+		if b, ok := pad.Bucket(len); ok {
+			c.Out = padPtr(b)
+		}
+		v.Buckets = append(v.Buckets, c)
+	}
+	conv := bytes.Repeat([]byte{7}, 48)
+	pm := &protocol.PeerMessage{
+		ConversationID:     conv,
+		ContentType:        protocol.PeerContentText,
+		CreatedAt:          fixtureCreated,
+		Text:               "padding",
+		SenderAccountID:    bytes.Repeat([]byte{1}, 48),
+		SenderDeviceID:     bytes.Repeat([]byte{2}, 16),
+		RecipientAccountID: bytes.Repeat([]byte{3}, 48),
+		RecipientDeviceID:  bytes.Repeat([]byte{4}, 16),
+		MessageID:          bytes.Repeat([]byte{5}, 16),
+	}
+	bare, err := protocol.EncodePeerMessage(pm)
+	if err != nil {
+		return nil, err
+	}
+	bucket, n, err := pad.For(uint64(len(bare)))
+	if err != nil {
+		return nil, err
+	}
+	pm.Pad = make([]byte, n)
+	encoded, err := protocol.EncodePeerMessage(pm)
+	if err != nil {
+		return nil, err
+	}
+	v.Content = PadContent{BareLen: uint64(len(bare)), Bucket: bucket, PadLen: n, Encoded: hex.EncodeToString(encoded)}
+
+	fileKey := bytes.Repeat([]byte{2}, 32)
+	noncePrefix := bytes.Repeat([]byte{3}, 8)
+	pattern := func(size uint64) []byte {
+		pt := make([]byte, size)
+		for i := range pt {
+			pt[i] = byte(i % 251)
+		}
+		return pt
+	}
+	for _, size := range []uint64{500, 1_500_000, attachment.ChunkSize} {
+		pt := pattern(size)
+		d := sha512.Sum384(pt)
+		count := attachment.ChunksFor(size)
+		tail := size - attachment.ChunkSize*(count-1)
+		target, _ := pad.Bucket(tail)
+		if target > attachment.ChunkSize {
+			target = attachment.ChunkSize
+		}
+		m := &attachment.Manifest{
+			FileID: bytes.Repeat([]byte{1}, 16), FileKey: fileKey, NoncePrefix: noncePrefix,
+			Size: size, Digest: d[:], Name: "padded.bin", MediaType: "application/octet-stream",
+			ExpiresAt: fixtureCreated + 7*86400,
+		}
+		c := PadChunk{Size: size, Tail: tail}
+		if target > tail {
+			m.PaddedSize = attachment.ChunkSize*(count-1) + target
+			c.PaddedSize = padPtr(m.PaddedSize)
+		}
+		mh, err := m.Hash()
+		if err != nil {
+			return nil, err
+		}
+		c.ManifestHash = hex.EncodeToString(mh)
+		sealed, err := m.Seal(count-1, pt[size-tail:])
+		if err != nil {
+			return nil, err
+		}
+		c.SealedLast = hex.EncodeToString(sealed)
+		v.Chunks = append(v.Chunks, c)
+	}
+	return v, nil
+}
+
+// verifyPad checks the §10 vectors: the ladder and bucket table match,
+// the padded content is reproduced byte for byte (all-zero pad, bucket
+// length), and the padded chunks seal identically and truncate to the
+// true tail on open.
+func verifyPad(v *PadVector) error {
+	if v == nil {
+		return errors.New("pad: vectors missing")
+	}
+	if !slices.Equal(v.Ladder, padLadder()) {
+		return errors.New("pad: ladder differs")
+	}
+	for _, c := range v.Buckets {
+		b, ok := pad.Bucket(c.In)
+		if (c.Out == nil) != !ok || (ok && *c.Out != b) {
+			return fmt.Errorf("pad: bucket for %d differs", c.In)
+		}
+	}
+	conv := bytes.Repeat([]byte{7}, 48)
+	pm := &protocol.PeerMessage{
+		ConversationID:     conv,
+		ContentType:        protocol.PeerContentText,
+		CreatedAt:          fixtureCreated,
+		Text:               "padding",
+		SenderAccountID:    bytes.Repeat([]byte{1}, 48),
+		SenderDeviceID:     bytes.Repeat([]byte{2}, 16),
+		RecipientAccountID: bytes.Repeat([]byte{3}, 48),
+		RecipientDeviceID:  bytes.Repeat([]byte{4}, 16),
+		MessageID:          bytes.Repeat([]byte{5}, 16),
+	}
+	bare, err := protocol.EncodePeerMessage(pm)
+	if err != nil {
+		return err
+	}
+	if v.Content.BareLen != uint64(len(bare)) {
+		return errors.New("pad: bare length differs")
+	}
+	bucket, n, err := pad.For(uint64(len(bare)))
+	if err != nil {
+		return err
+	}
+	if v.Content.Bucket != bucket || v.Content.PadLen != n {
+		return errors.New("pad: bucket or pad length differs")
+	}
+	pm.Pad = make([]byte, n)
+	encoded, err := protocol.EncodePeerMessage(pm)
+	if err != nil {
+		return err
+	}
+	if hex.EncodeToString(encoded) != v.Content.Encoded {
+		return errors.New("pad: padded content bytes differ")
+	}
+	if uint64(len(encoded)) != bucket {
+		return errors.New("pad: encoded content is not the bucket length")
+	}
+	fileKey := bytes.Repeat([]byte{2}, 32)
+	noncePrefix := bytes.Repeat([]byte{3}, 8)
+	for _, c := range v.Chunks {
+		pt := make([]byte, c.Size)
+		for i := range pt {
+			pt[i] = byte(i % 251)
+		}
+		d := sha512.Sum384(pt)
+		count := attachment.ChunksFor(c.Size)
+		m := &attachment.Manifest{
+			FileID: bytes.Repeat([]byte{1}, 16), FileKey: fileKey, NoncePrefix: noncePrefix,
+			Size: c.Size, Digest: d[:], Name: "padded.bin", MediaType: "application/octet-stream",
+			ExpiresAt: fixtureCreated + 7*86400, PaddedSize: 0,
+		}
+		if c.PaddedSize != nil {
+			m.PaddedSize = *c.PaddedSize
+		}
+		mh, err := m.Hash()
+		if err != nil {
+			return err
+		}
+		if hex.EncodeToString(mh) != c.ManifestHash {
+			return errors.New("pad: padded manifest hash differs")
+		}
+		sealed, err := m.Seal(count-1, pt[c.Size-c.Tail:])
+		if err != nil {
+			return err
+		}
+		if hex.EncodeToString(sealed) != c.SealedLast {
+			return errors.New("pad: sealed last chunk differs")
+		}
+		got, err := m.Open(count-1, sealed)
+		if err != nil {
+			return err
+		}
+		if c.PaddedSize != nil && uint64(len(got)) != *c.PaddedSize-attachment.ChunkSize*(count-1) {
+			return errors.New("pad: opened chunk is not the padded length")
+		}
+		// got is the padded last chunk: the true tail is its prefix.
+		tail := got[:c.Tail]
+		if !bytes.Equal(tail, pt[c.Size-c.Tail:]) {
+			return errors.New("pad: opened tail differs")
+		}
 	}
 	return nil
 }

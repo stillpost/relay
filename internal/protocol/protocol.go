@@ -1303,6 +1303,9 @@ type PeerMessage struct {
 	// letter to the recipient's flagged reusable last-resort prekey; the
 	// client discloses the degraded channel to the user.
 	LastResort uint64
+	// Pad (label 13, SPT/1.1 §10.2): zero-octet padding sized so the
+	// encoded content lands on a ladder bucket. Receivers ignore it.
+	Pad []byte
 }
 
 // EncodePeerMessage serialises the peer-message payload.
@@ -1339,6 +1342,9 @@ func EncodePeerMessage(p *PeerMessage) ([]byte, error) {
 	}
 	if p.LastResort == 1 {
 		pairs = append(pairs, cbor.KV{Key: uint64(12), Val: uint64(1)})
+	}
+	if p.Pad != nil {
+		pairs = append(pairs, cbor.KV{Key: uint64(13), Val: p.Pad})
 	}
 	return cbor.Encode(cbor.NewMap(pairs...))
 }
