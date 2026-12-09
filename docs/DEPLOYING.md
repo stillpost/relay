@@ -66,23 +66,34 @@ identity domain instead of a pasted endpoint.
 e.g. `stillpost.example.org`):
 
 ```
-_spt1.stillpost.example.org.  TXT  "v=spt1" "root=<96-hex relay SPKI>" "endpoint=https://relay.example.org"
+_spt1.stillpost.example.org.  TXT  "v=spt1 root=<96-hex relay SPKI> endpoint=https://relay.example.org"
 ```
 
 **Reverse record — on the endpoint host** (where the relay actually
 listens):
 
 ```
-_spt1.relay.example.org.  TXT  "v=spt1" "root=<96-hex relay SPKI>" "label=<your relay name>"
+_spt1.relay.example.org.  TXT  "v=spt1 root=<96-hex relay SPKI> serves=stillpost.example.org label=<your relay name>"
 ```
 
 The `root` value is your relay's identity fingerprint — the 96-hex
 `server_id` in `GET /descriptor` — and it must be identical in both
 records. The forward record carries the endpoint URL clients connect at;
-the reverse record carries a display label. A v1.1 client looks up the
-forward record, parses the endpoint, then checks the reverse record
-**names the endpoint host back** — if the two disagree, the client
-refuses the relay. Keep both records in sync when you rotate keys.
+the reverse record names the identity domain the endpoint serves
+(`serves=`, required — a reverse record without it is ignored) and may carry
+a display label. A v1.1 client looks up the forward record, parses the
+endpoint, then checks the reverse record **names the identity domain back**
+— if the two disagree, the client refuses the relay. A client given the
+endpoint host instead reads the reverse record and then REQUIRES the forward
+record on the identity domain (§13.2 step 3). Keep both records in sync when
+you rotate keys. Keep `-base-url` on the **identity** host (and set `-turn-host` to the endpoint host, or call URLs keep pointing at the identity host): addresses are
+`user@<identity host>`, and the relay refuses lookups for any other host.
+
+Moving an existing relay behind an endpoint host: add the endpoint name to
+the same deployment (for Fly, `fly certs add <endpoint host>`) and publish
+both records, but keep the old name resolving to the relay for as long as
+v1.0 clients, which have no discovery and store the address they were given,
+must keep working.
 
 ## The web client
 
