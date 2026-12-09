@@ -1168,9 +1168,31 @@ func allHex(s string) bool {
 	return true
 }
 
+// allGraphic is Rust's `char::is_ascii_graphic` (0x21..=0x7e), not the
+// wider "printable" idea: a label is ASCII only. Accepting non-ASCII here
+// made Go accept records Rust refuses (§13.4 interop).
 func allGraphic(s string) bool {
 	for _, r := range s {
-		if r <= ' ' || r == 0x7f {
+		if r < 0x21 || r > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// asciiEqualFold is Rust's `eq_ignore_ascii_case`: byte-for-byte length,
+// ASCII case folding only. strings.EqualFold also folds non-ASCII
+// (`httpſ` -> `https`, Kelvin K -> k), which Rust refuses.
+func asciiEqualFold(s, t string) bool {
+	if len(s) != len(t) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != t[i] {
 			return false
 		}
 	}
@@ -1179,7 +1201,7 @@ func allGraphic(s string) bool {
 
 func validOrigin(v string) bool {
 	scheme, rest, ok := strings.Cut(v, "://")
-	if !ok || !strings.EqualFold(scheme, "https") {
+	if !ok || !asciiEqualFold(scheme, "https") {
 		return false
 	}
 	return validHostPort(rest)
@@ -1284,6 +1306,14 @@ func genDiscovery() []DiscoveryCase {
 		{"both_roles", []string{"v=spt1 root=" + discoveryRoot + " endpoint=https://relay.example.org serves=example.org"}, nil},
 		{"malformed_endpoint", []string{"v=spt1 root=" + discoveryRoot + " endpoint=relay.example.org"}, nil},
 		{"bad_label", []string{"v=spt1 root=" + discoveryRoot + " serves=example.org label="}, nil},
+		// Unicode edges: the label is ASCII graphic only and the scheme is
+		// ASCII case-insensitive (§13.4). Both parsers must refuse these.
+		{"label_non_ascii", []string{"v=spt1 root=" + discoveryRoot + " serves=example.org label=Stillpöst"}, nil},
+		{"label_emoji", []string{"v=spt1 root=" + discoveryRoot + " serves=example.org label=Stillpost 🙂"}, nil},
+		{"label_nbsp", []string{"v=spt1 root=" + discoveryRoot + " serves=example.org label=Stillpost\u00a0x"}, nil},
+		{"endpoint_scheme_fold", []string{"v=spt1 root=" + discoveryRoot + " endpoint=httpſ://relay.example.org"}, nil},
+		{"endpoint_scheme_non_ascii", []string{"v=spt1 root=" + discoveryRoot + " endpoint=ｈttps://relay.example.org"}, nil},
+		{"serves_non_ascii", []string{"v=spt1 root=" + discoveryRoot + " serves=exämple.org"}, nil},
 		{"no_records", []string{}, nil},
 	}
 	return cases
