@@ -56,6 +56,34 @@ Docker: `deploy/Dockerfile.relay`, `deploy/Dockerfile.web`, and
 `deploy/docker-compose.yml` as a starting point. (These have not been built in
 CI yet; check them before relying on them.)
 
+## Discovery records (SPT/1.1 §13)
+
+Clients find your relay through two DNS TXT records. Both are optional on
+v1.0 relays, but publishing them lets v1.1 clients discover you by your
+identity domain instead of a pasted endpoint.
+
+**Forward record — on your identity domain** (the domain people type,
+e.g. `stillpost.example.org`):
+
+```
+_spt1.stillpost.example.org.  TXT  "v=spt1" "root=<96-hex relay SPKI>" "endpoint=https://relay.example.org"
+```
+
+**Reverse record — on the endpoint host** (where the relay actually
+listens):
+
+```
+_spt1.relay.example.org.  TXT  "v=spt1" "root=<96-hex relay SPKI>" "label=<your relay name>"
+```
+
+The `root` value is your relay's identity fingerprint — the 96-hex
+`server_id` in `GET /descriptor` — and it must be identical in both
+records. The forward record carries the endpoint URL clients connect at;
+the reverse record carries a display label. A v1.1 client looks up the
+forward record, parses the endpoint, then checks the reverse record
+**names the endpoint host back** — if the two disagree, the client
+refuses the relay. Keep both records in sync when you rotate keys.
+
 ## The web client
 
 `web/dist` is a static site. Serve it over HTTPS with the headers in
