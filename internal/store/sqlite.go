@@ -10,6 +10,7 @@ package store
 // must honour the same window.
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -82,6 +83,14 @@ CREATE TABLE IF NOT EXISTS queue (
 );
 CREATE INDEX IF NOT EXISTS queue_expiry ON queue (expires);
 CREATE TABLE IF NOT EXISTS replay (k BLOB PRIMARY KEY, expires INTEGER NOT NULL);
+-- SPT/1.1 §8: the Note-to-Self sync slot, at most SyncGenerations
+-- generations of one opaque blob per account.
+CREATE TABLE IF NOT EXISTS sync_slots (
+	account BLOB NOT NULL,
+	generation INTEGER NOT NULL,
+	blob BLOB NOT NULL,
+	PRIMARY KEY (account, generation)
+);
 CREATE TABLE IF NOT EXISTS pairings (
 	key BLOB PRIMARY KEY,
 	account BLOB NOT NULL,
@@ -365,6 +374,7 @@ func (s *SQLiteStore) DeleteAccount(accountID []byte) error {
 		`DELETE FROM queue WHERE account = ?`,
 		`DELETE FROM push_subs WHERE account = ?`,
 		`DELETE FROM pairings WHERE account = ?`,
+		`DELETE FROM sync_slots WHERE account = ?`,
 	} {
 		if _, err := tx.Exec(stmt, accountID); err != nil {
 			return err
@@ -755,4 +765,76 @@ func (s *SQLiteStore) EpochTombstone(rootSPKI []byte) (uint64, error) {
 		return 0, nil
 	}
 	return e, err
+}
+
+// ---------------------------------------------------------------------------
+// Note-to-Self sync slot (SPT/1.1 §8)
+// ---------------------------------------------------------------------------
+
+func (s *SQLiteStore) SyncPut(accountID []byte, generation uint64, blob []byte) (uint64, error) {
+	if generation < 1 {
+		return 0, errors.New("store: sync generation must be at least 1")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var highest uint64
+	err = tx.QueryRow(`SELECT COALESCE(MAX(generation), 0) FROM sync_slots WHERE account = ?`, accountID).Scan(&highest)
+	if err != nil {
+		return 0, err
+	}
+	if highest > 0 {
+		if generation < highest {
+			return highest, ErrSyncConflict
+		}
+		if generation == highest {
+			var current []byte
+			if err := tx.QueryRow(`SELECT blob FROM sync_slots WHERE account = ? AND generation = ?`, accountID, generation).Scan(&current); err != nil {
+				return 0, err
+			}
+			if bytes.Equal(current, blob) {
+				return highest, nil
+			}
+			return highest, ErrSyncConflict
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO sync_slots (account, generation, blob) VALUES (?, ?, ?)`, accountID, generation, blob); err != nil {
+		return 0, err
+	}
+	// Prune beyond the retained window (§8.4): keep the SyncGenerations
+	// newest.
+	if _, err := tx.Exec(`DELETE FROM sync_slots WHERE account = ? AND generation NOT IN (
+		SELECT generation FROM sync_slots WHERE account = ? ORDER BY generation DESC LIMIT ?)`,
+		accountID, accountID, SyncGenerations); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return generation, nil
+}
+
+func (s *SQLiteStore) SyncGet(accountID []byte, generation uint64) (uint64, []byte, error) {
+	var target uint64
+	if generation == 0 {
+		if err := s.db.QueryRow(`SELECT COALESCE(MAX(generation), 0) FROM sync_slots WHERE account = ?`, accountID).Scan(&target); err != nil {
+			return 0, nil, err
+		}
+		if target == 0 {
+			return 0, nil, ErrNotFound
+		}
+	} else {
+		target = generation
+	}
+	var blob []byte
+	err := s.db.QueryRow(`SELECT generation, blob FROM sync_slots WHERE account = ? AND generation = ?`, accountID, target).Scan(&target, &blob)
+	if err == sql.ErrNoRows {
+		return 0, nil, ErrNotFound
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	return target, blob, nil
 }

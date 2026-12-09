@@ -385,7 +385,7 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 	// requests, but prekey uploads, profile publishes and pairing beacons
 	// each write state, and one IP may legitimately carry many devices.
 	switch op {
-	case protocol.OpSend, protocol.OpPrekeyUpload, protocol.OpProfilePublish, protocol.OpProfileAvatar, protocol.OpPairingOpen, protocol.OpAccountDelete, protocol.OpManifestUpdate:
+	case protocol.OpSend, protocol.OpPrekeyUpload, protocol.OpProfilePublish, protocol.OpProfileAvatar, protocol.OpPairingOpen, protocol.OpAccountDelete, protocol.OpManifestUpdate, protocol.OpSyncGet:
 		key := hex.EncodeToString(req.dev.DeviceID)
 		if !s.devLmt.allow(key, now) {
 			return protocol.StatusRateLimited, nil
@@ -438,6 +438,10 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handlePairingRespond(req, body, now)
 	case protocol.OpAccountDelete:
 		return s.handleAccountDelete(req, now)
+	case protocol.OpSyncPut:
+		return s.handleSyncPut(req, body, now)
+	case protocol.OpSyncGet:
+		return s.handleSyncGet(req, body)
 	case protocol.OpSubscribe:
 		if req.stream == nil {
 			return protocol.StatusUnsupportedOperation, nil // stream only
@@ -589,9 +593,13 @@ func (s *Server) handleUnregisteredRegister(w http.ResponseWriter, req *request,
 	// SPT/1.1 §5.3: the epoch tombstone is the highest manifest epoch this
 	// relay ever accepted for this account root, kept across deletion. A
 	// re-registration with a stale manifest cannot resurrect revoked
-	// devices; the owner must re-register at a strictly higher epoch.
+	// devices; the owner must re-register at a strictly higher epoch. The
+	// refusal body discloses the minimum acceptable epoch (§8.7) so a
+	// phrase-holder can retry at the right epoch; it is computed only
+	// after the manifest verified against the account root, so only the
+	// legitimate root holder learns it.
 	if tomb, err := s.st.EpochTombstone(reg.RootSPKI); err == nil && mf.Epoch <= tomb {
-		reply(protocol.StatusAuthorizationFailed, nil)
+		reply(protocol.StatusAuthorizationFailed, cbor.NewMap(cbor.KV{Key: uint64(0), Val: tomb + 1}))
 		return
 	}
 
@@ -1732,6 +1740,10 @@ const (
 	lastResortLifetimeCap = 100
 )
 
+// SPT/1.1 §8.5: the sync blob cap matches the §4.7 container budget plus
+// margin (512 KiB).
+const syncBlobCap = 512 << 10
+
 // manifestExpired reports whether the account's stored manifest validity
 // has lapsed (SPT/1.1 §6.2). A missing account is not an expiry.
 func (s *Server) manifestExpired(accountID []byte, now time.Time) (bool, error) {
@@ -1748,6 +1760,64 @@ func (s *Server) manifestExpired(accountID []byte, now time.Time) (bool, error) 
 		return false, err
 	}
 	return uint64(now.Unix()) > mf.ValidUntil, nil
+}
+
+// handleSyncPut implements SYNC_PUT (SPT/1.1 §8.2): the device stores one
+// generation of the account's Note-to-Self slot. The blob is opaque
+// ciphertext; the only format defined in this version is the backup
+// container (§4). The write counts against the send rate limit; a write at
+// or below the current generation with different bytes is SYNC_CONFLICT.
+func (s *Server) handleSyncPut(req *request, body *cbor.Map, now time.Time) (uint64, *cbor.Map) {
+	genVal, ok := body.GetUint(0)
+	if !ok {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	gen, err := cbor.AsUint(genVal)
+	if err != nil || gen < 1 {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	raw, ok := body.GetUint(1)
+	if !ok {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	blob, err := cbor.AsBytes(raw)
+	if err != nil || len(blob) > syncBlobCap {
+		return protocol.StatusInvalidEnvelope, nil
+	}
+	if !s.sendLmt.allowN(hex.EncodeToString(req.dev.DeviceID), 1, now) {
+		return protocol.StatusRateLimited, nil
+	}
+	stored, err := s.st.SyncPut(req.dev.AccountID, gen, blob)
+	if errors.Is(err, store.ErrSyncConflict) {
+		return protocol.StatusSyncConflict, nil
+	}
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, cbor.NewMap(cbor.KV{Key: uint64(0), Val: stored})
+}
+
+// handleSyncGet implements SYNC_GET (SPT/1.1 §8.3): the device fetches one
+// generation of its account's slot — the current one by default, or a
+// specific generation still inside the retained window.
+func (s *Server) handleSyncGet(req *request, body *cbor.Map) (uint64, *cbor.Map) {
+	want := uint64(0)
+	if v, ok := body.GetUint(0); ok {
+		if w, err := cbor.AsUint(v); err == nil {
+			want = w
+		}
+	}
+	gen, blob, err := s.st.SyncGet(req.dev.AccountID, want)
+	if errors.Is(err, store.ErrNotFound) {
+		return protocol.StatusSyncNotFound, nil
+	}
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	return protocol.StatusOK, cbor.NewMap(
+		cbor.KV{Key: uint64(0), Val: gen},
+		cbor.KV{Key: uint64(1), Val: blob},
+	)
 }
 
 // handleManifestUpdate implements MANIFEST_UPDATE (SPT/1.1 §5.1): the

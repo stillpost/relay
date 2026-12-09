@@ -10,6 +10,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -198,6 +199,15 @@ type Store interface {
 	BumpEpoch(rootSPKI []byte, epoch uint64) error
 	EpochTombstone(rootSPKI []byte) (uint64, error)
 
+	// Note-to-Self sync slot (SPT/1.1 §8): one slot per account holding at
+	// most SyncGenerations generations of one opaque blob. SyncPut accepts a
+	// strictly higher generation (pruning the window) or an identical
+	// re-write of the current one; anything else is ErrSyncConflict.
+	SyncPut(accountID []byte, generation uint64, blob []byte) (uint64, error)
+	// SyncGet serves the current generation, or a specific one still inside
+	// the retained window (ErrNotFound otherwise).
+	SyncGet(accountID []byte, generation uint64) (uint64, []byte, error)
+
 	// Attachment transfers (§14.5).
 	TransferCreate(t *Transfer) error
 	Transfer(id []byte) (*Transfer, error)
@@ -236,6 +246,7 @@ type MemStore struct {
 	replay         map[string]time.Time
 	transfers      map[string]*Transfer
 	chunks         map[string][]byte // transfer hex + ":" + index
+	sync           map[string]map[uint64][]byte // account hex -> generation -> blob (SPT/1.1 §8)
 	pairings       map[string]*Pairing
 	push           map[deviceKey]string
 }
@@ -256,6 +267,7 @@ func NewMemStore() *MemStore {
 		chunks:         map[string][]byte{},
 		pairings:       map[string]*Pairing{},
 		push:           map[deviceKey]string{},
+		sync:           map[string]map[uint64][]byte{},
 	}
 }
 
@@ -377,6 +389,14 @@ func (s *MemStore) UpdateManifest(accountID []byte, manifestCOSE []byte, epoch u
 
 // ErrStale reports a profile sequence that does not advance.
 var ErrStale = errors.New("store: profile sequence must increase")
+
+// ErrSyncConflict reports a SYNC_PUT at or below the current generation
+// whose bytes differ from it (SPT/1.1 §8.2).
+var ErrSyncConflict = errors.New("store: sync generation conflicts with the current one")
+
+// SyncGenerations is the sync-slot window: the most recent generations the
+// relay retains per account (SPT/1.1 §8.4).
+const SyncGenerations = 16
 
 func (s *MemStore) SetProfile(accountID, profileCOSE []byte, seq uint64, avatar []byte, keepAvatar bool) error {
 	s.mu.Lock()
@@ -501,6 +521,77 @@ func (s *MemStore) EpochTombstone(rootSPKI []byte) (uint64, error) {
 }
 
 // ---------------------------------------------------------------------------
+// Note-to-Self sync slot (SPT/1.1 §8)
+// ---------------------------------------------------------------------------
+
+func (s *MemStore) SyncPut(accountID []byte, generation uint64, blob []byte) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if generation < 1 {
+		return 0, errors.New("store: sync generation must be at least 1")
+	}
+	ak := h(accountID)
+	slot, ok := s.sync[ak]
+	if !ok {
+		slot = map[uint64][]byte{}
+		s.sync[ak] = slot
+	}
+	var highest uint64
+	for g := range slot {
+		if g > highest {
+			highest = g
+		}
+	}
+	if highest > 0 {
+		if generation < highest {
+			return highest, ErrSyncConflict
+		}
+		if generation == highest {
+			if bytes.Equal(slot[highest], blob) {
+				return highest, nil
+			}
+			return highest, ErrSyncConflict
+		}
+	}
+	slot[generation] = append([]byte(nil), blob...)
+	// Prune beyond the retained window (§8.4): keep the SyncGenerations
+	// newest.
+	for len(slot) > SyncGenerations {
+		lowest := uint64(0)
+		for g := range slot {
+			if lowest == 0 || g < lowest {
+				lowest = g
+			}
+		}
+		delete(slot, lowest)
+	}
+	return generation, nil
+}
+
+func (s *MemStore) SyncGet(accountID []byte, generation uint64) (uint64, []byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	slot, ok := s.sync[h(accountID)]
+	if !ok || len(slot) == 0 {
+		return 0, nil, ErrNotFound
+	}
+	var highest uint64
+	for g := range slot {
+		if g > highest {
+			highest = g
+		}
+	}
+	if generation == 0 || generation == highest {
+		return highest, append([]byte(nil), slot[highest]...), nil
+	}
+	blob, ok := slot[generation]
+	if !ok {
+		return 0, nil, ErrNotFound
+	}
+	return generation, append([]byte(nil), blob...), nil
+}
+
+// ---------------------------------------------------------------------------
 // Device pairing (§17.1)
 // ---------------------------------------------------------------------------
 
@@ -611,6 +702,7 @@ func (s *MemStore) DeleteAccount(accountID []byte) error {
 			delete(s.push, k)
 		}
 	}
+	delete(s.sync, ak)
 	for id, t := range s.transfers {
 		if h(t.Owner) == ak {
 			delete(s.transfers, id)

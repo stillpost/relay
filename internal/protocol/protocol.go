@@ -103,6 +103,11 @@ const (
 	// manifest set (one manifest per device, same epoch); revocation and
 	// refresh ride it.
 	OpManifestUpdate uint64 = 22
+	// OpSyncPut (SPT/1.1 §8.2): stores one generation of the account's
+	// Note-to-Self slot (the backup container lives there).
+	OpSyncPut uint64 = 23
+	// OpSyncGet (SPT/1.1 §8.3): fetches one generation of the slot.
+	OpSyncGet uint64 = 24
 
 	// ExtensionBase is the first operation code available to registered
 	// control extensions.
@@ -167,6 +172,12 @@ const (
 	// StatusManifestExpired (SPT/1.1 §6.2): the account's manifest has
 	// lapsed; only MANIFEST_UPDATE (and LOOKUP) are accepted.
 	StatusManifestExpired uint64 = 28
+	// StatusSyncConflict (SPT/1.1 §8.2): a sync write at or below the
+	// current generation whose bytes differ from it.
+	StatusSyncConflict uint64 = 29
+	// StatusSyncNotFound (SPT/1.1 §8.3): empty slot or a requested
+	// generation outside the retained window.
+	StatusSyncNotFound uint64 = 30
 )
 
 // StatusName maps a status to its specification name.
@@ -218,6 +229,10 @@ func StatusName(s uint64) string {
 		return "PAIRING_NOT_FOUND"
 	case StatusManifestExpired:
 		return "MANIFEST_EXPIRED"
+	case StatusSyncConflict:
+		return "SYNC_CONFLICT"
+	case StatusSyncNotFound:
+		return "SYNC_NOT_FOUND"
 	case StatusQueueFull:
 		return "QUEUE_FULL"
 	case StatusProfileRejected:
