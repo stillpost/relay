@@ -2,19 +2,47 @@
 
 ## Unreleased
 
-- SPT/1.1 groundwork (the Boletus continuation):
-  - Capability-code advertisement plumbing and conformance vectors.
-  - SPT-012 backup container vectors (SPBC envelope, recovery phrase,
-    dual KDF profiles), verified against the Rust core.
+- §9 Primary relay (`SPECIFICATION-1.1.md`) — capability 3 semantics
+  and the `relay.primary` profile key; spec drafted, implementation
+  pending.
+
+## 0.4.0 — 2026-12-09
+
+SPT/1.1 §8 Note-to-Self sync.
+
+- `SYNC_PUT` (op 23) and `SYNC_GET` (op 24): one sync slot per account,
+  a 16-generation window with highest-generation-wins (identical re-put
+  is idempotent, divergent re-put is refused with `SYNC_CONFLICT`, 29);
+  `SYNC_NOT_FOUND` (30) outside the window; blob cap 524288 octets;
+  the slot dies with the account.
+- `REGISTER` tombstone refusal discloses the minimum acceptable manifest
+  epoch (`{min_epoch}`) — and only after the submitted root verifies.
+- `SYNC_GET` rides the control rate limit, `SYNC_PUT` the send limit;
+  the §6.2 expiry gate applies to both.
+- Deploys advertise capabilities 1,2 (`NOTE_TO_SELF_SYNC` joins
+  `DEVICE_REVOCATION`).
+
+## 0.3.0 — 2026-12-08
+
+SPT/1.1 Slices 0–2.
+
+- §5–§7 revocation: `MANIFEST_UPDATE` (op 22), `MANIFEST_EXPIRED` (28),
+  last-resort prekeys, the epoch tombstone; revoking a device drops its
+  queued letters; manifest sets must cover active devices and carry
+  revoked/expired devices forward; flagged keys are excluded from the
+  one-time prekey pool.
+- SPT-012 backup container conformance vectors (SPBC envelope,
+  recovery phrase, dual KDF profiles), verified against the Rust core;
+  capability-code vectors (label 12).
 - The landing page stays served by the relay at stillpost.dev. Its
   sources moved to the protocol repository (rendered output is synced
-  in by the protocol's scripts/build-landing.sh). Moving it to its own
-  static host waits for SPT/1.1's DNS relay discovery, which decouples
-  the relay's endpoint from its identity host.
+  in by the protocol's scripts/build-landing.sh); the SPT/1.1 draft is
+  published at /spec/v1.1/ and listed in the version index.
 - Hardening: IPv6 /64 rate-limit keying; security headers on the
   landing pages; delete-log redaction.
+- Deploys advertise capability 2 (`DEVICE_REVOCATION`).
 
-## 0.2.1
+## 0.2.1 — 2026-12-03
 
 - Re-registration: a device whose relay lost the account takes it back.
   REGISTER accepts a returning device when the submitted root matches the
@@ -23,13 +51,18 @@
 - Landing page at the relay root: what Stillpost is, served by the relay
   itself, theme-aware diagrams.
 
-## 0.1.0
+## 0.2.0
 
-First public reference implementation of SPT/1.
+The relay at first-release parity with the clients.
 
-- Durable SQLite store, WebSocket delivery stream, per-device queue quotas
+- Queueing and delivery for every content type, per-device queues
 - Attachment transfers with quotas and seven-day expiry
 - STUN/TURN for calls on the same port (UDP)
 - Push wake-ups (content-free, VAPID-signed)
 - Profiles, groups routing, pairing beacons
 - Per-IP rate limiting on the control endpoint
+
+## 0.1.0
+
+The SPT/1 relay baseline: the protocol core, the control plane, and
+multi-relay accounts.

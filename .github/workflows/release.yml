@@ -1,0 +1,49 @@
+name: Release
+
+# Cutting a tag builds the relay server for Linux (amd64 and arm64) and
+# attaches the binaries and their SHA-256 sums to the GitHub release.
+# Production deploys ride CI on main (fly deploy); these artifacts are
+# for self-hosters who want a pinned binary instead of the Docker image.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build only, skip the release upload'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  binaries:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, arch: amd64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Render the landing (the binary embeds it)
+        run: |
+          git submodule update --init
+          scripts/build-landing.sh
+      - name: Build
+        run: |
+          go build -trimpath -o "stillpost-server-${{ github.ref_name }}-linux-${{ matrix.arch }}" ./cmd/stillpost-server
+          sha256sum "stillpost-server-${{ github.ref_name }}-linux-${{ matrix.arch }}" \
+            > "stillpost-server-${{ github.ref_name }}-linux-${{ matrix.arch }}.sha256"
+      - name: Upload to the release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            stillpost-server-*
+          generate_release_notes: true
