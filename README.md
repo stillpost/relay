@@ -1,13 +1,13 @@
 # Stillpost Relay
 
 The Stillpost relay: a Go server that holds sealed envelopes until their
-recipients collect them. It implements SPT/1 operations — accounts, device
+recipients collect them. It implements the Stillpost Protocol's operations — accounts, device
 registration, one-time prekey pools, the per-device queue, profile and
 avatar storage, push wake-ups, and TURN for calls — and it can never read
 a letter: everything client-to-client is end-to-end encrypted, and the
 relay only ever sees routing fields and ciphertext.
 
-- [Protocol](https://github.com/stillpost/protocol) — the SPT/1
+- [Protocol](https://github.com/stillpost/protocol) — the Stillpost Protocol
   specification and its Rust reference implementation.
 - [Web client](https://github.com/stillpost/client-web) — the browser
   client this relay serves.
