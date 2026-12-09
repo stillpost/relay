@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS queue (
 );
 CREATE INDEX IF NOT EXISTS queue_expiry ON queue (expires);
 CREATE TABLE IF NOT EXISTS replay (k BLOB PRIMARY KEY, expires INTEGER NOT NULL);
--- SPT/1.1 §8: the Note-to-Self sync slot, at most SyncGenerations
+-- SPT/1.1 §8: the account sync slot, at most SyncGenerations
 -- generations of one opaque blob per account.
 CREATE TABLE IF NOT EXISTS sync_slots (
 	account BLOB NOT NULL,
@@ -794,7 +794,7 @@ func (s *SQLiteStore) EpochTombstone(rootSPKI []byte) (uint64, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Note-to-Self sync slot (SPT/1.1 §8)
+// account sync slot (SPT/1.1 §8)
 // ---------------------------------------------------------------------------
 
 func (s *SQLiteStore) SyncPut(accountID []byte, generation uint64, blob []byte) (uint64, error) {

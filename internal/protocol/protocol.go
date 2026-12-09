@@ -104,7 +104,7 @@ const (
 	// refresh ride it.
 	OpManifestUpdate uint64 = 22
 	// OpSyncPut (SPT/1.1 §8.2): stores one generation of the account's
-	// Note-to-Self slot (the backup container lives there).
+	// sync slot (the backup container lives there).
 	OpSyncPut uint64 = 23
 	// OpSyncGet (SPT/1.1 §8.3): fetches one generation of the slot.
 	OpSyncGet uint64 = 24
@@ -1545,7 +1545,7 @@ type Descriptor struct {
 	// 1..63 are fixed by the specification series, 64 upward are
 	// extension-assigned. An absent or empty array means no optional
 	// capabilities. Older clients ignore the label. Code 1 is reserved for
-	// the Note-to-Self sync service; codes are assigned as features land.
+	// the account sync service; codes are assigned as features land.
 	Capabilities []uint64
 }
 

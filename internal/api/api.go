@@ -1827,7 +1827,7 @@ func (s *Server) manifestExpired(accountID []byte, now time.Time) (bool, error) 
 }
 
 // handleSyncPut implements SYNC_PUT (SPT/1.1 §8.2): the device stores one
-// generation of the account's Note-to-Self slot. The blob is opaque
+// generation of the account's sync slot. The blob is opaque
 // ciphertext; the only format defined in this version is the backup
 // container (§4). The write counts against the send rate limit; a write at
 // or below the current generation with different bytes is SYNC_CONFLICT.

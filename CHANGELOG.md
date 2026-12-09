@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Capability 1 is renamed `ACCOUNT_SYNC` (was `NOTE_TO_SELF_SYNC`) to match
+  the spec: the slot is the account's encrypted container, not just
+  note-to-self letters. The advertised code is still 1.
+
 - Last-resort offers are counted per requesting account, so repeated `LOOKUP`s by one account no longer burn the 30/hour and 100/key caps.
 - `SYNC_PUT` refuses generations above 2^32 − 1 or more than 16 above the stored highest (`INVALID_ENVELOPE`).
 - Audit fixes: `MANIFEST_UPDATE` enforces the §6.4 validity rules

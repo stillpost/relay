@@ -201,7 +201,7 @@ type Store interface {
 	BumpEpoch(rootSPKI []byte, epoch uint64) error
 	EpochTombstone(rootSPKI []byte) (uint64, error)
 
-	// Note-to-Self sync slot (SPT/1.1 §8): one slot per account holding at
+	// account sync slot (SPT/1.1 §8): one slot per account holding at
 	// most SyncGenerations generations of one opaque blob. SyncPut accepts a
 	// strictly higher generation (pruning the window) or an identical
 	// re-write of the current one; anything else is ErrSyncConflict.
@@ -548,7 +548,7 @@ func (s *MemStore) EpochTombstone(rootSPKI []byte) (uint64, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Note-to-Self sync slot (SPT/1.1 §8)
+// account sync slot (SPT/1.1 §8)
 // ---------------------------------------------------------------------------
 
 func (s *MemStore) SyncPut(accountID []byte, generation uint64, blob []byte) (uint64, error) {

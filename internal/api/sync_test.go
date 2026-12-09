@@ -1,6 +1,6 @@
 package api_test
 
-// SPT/1.1 §8 enforcement tests: the Note-to-Self sync slot (SYNC_PUT /
+// SPT/1.1 §8 enforcement tests: the account sync slot (SYNC_PUT /
 // SYNC_GET), generation conflicts and the 16-generation window, the
 // size/generation refusals, the MANIFEST_EXPIRED gate, slot deletion with
 // the account, and the REGISTER tombstone refusal that discloses the
