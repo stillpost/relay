@@ -108,6 +108,9 @@ const (
 	OpSyncPut uint64 = 23
 	// OpSyncGet (SPT/1.1 §8.3): fetches one generation of the slot.
 	OpSyncGet uint64 = 24
+	// OpQuotaGet (SPT/1.1 §12.2): reports the account's transfer-storage
+	// usage and quota.
+	OpQuotaGet uint64 = 25
 
 	// ExtensionBase is the first operation code available to registered
 	// control extensions.

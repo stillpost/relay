@@ -124,8 +124,19 @@ type SPT1_1Vector struct {
 		Ordinary    string `json:"ordinary"`
 		SigningSPKI string `json:"signing_spki"`
 	} `json:"prekey_flag"`
-	PeerMessageLastResort string      `json:"peer_message_last_resort"`
-	Sync                  *SyncVector `json:"sync,omitempty"`
+	PeerMessageLastResort string          `json:"peer_message_last_resort"`
+	Sync                  *SyncVector     `json:"sync,omitempty"`
+	Services              *ServicesVector `json:"services,omitempty"`
+}
+
+// ServicesVector covers the §12 relay-service wire shapes as CBOR
+// constants (the resume token itself is relay-internal and client-
+// opaque, so only its octet-string shape is fixed).
+type ServicesVector struct {
+	QuotaResponse     string `json:"quota_response"`
+	RateLimitedBody   string `json:"rate_limited_body"`
+	SubscribeRequest  string `json:"subscribe_request"`
+	SubscribeResponse string `json:"subscribe_response"`
 }
 
 // The plaintext of attachment vectors is a rule, not data, so a vector
@@ -1056,6 +1067,7 @@ func genSPT1_1(p Party, k *keys) (*SPT1_1Vector, error) {
 		return nil, err
 	}
 	v.Sync = sync
+	v.Services = genServices()
 	return v, nil
 }
 
@@ -1193,6 +1205,9 @@ func verifySPT1_1(v *SPT1_1Vector) error {
 		return errors.New("spt1_1: peer message label 12 must be 1")
 	}
 	if err := verifySyncVector(v.Sync); err != nil {
+		return err
+	}
+	if err := verifyServices(v.Services); err != nil {
 		return err
 	}
 	return nil
@@ -1510,6 +1525,42 @@ func verifyPad(v *PadVector) error {
 		if !bytes.Equal(tail, pt[c.Size-c.Tail:]) {
 			return errors.New("pad: opened tail differs")
 		}
+	}
+	return nil
+}
+
+// genServices mirrors the Rust §12 generator: the registered wire shapes
+// as CBOR constants.
+func genServices() *ServicesVector {
+	q, _ := cbor.Encode(cbor.NewMap(cbor.KV{Key: uint64(0), Val: uint64(123456789)}, cbor.KV{Key: uint64(1), Val: uint64(68719476736)}))
+	rl, _ := cbor.Encode(cbor.NewMap(cbor.KV{Key: uint64(0), Val: uint64(120)}))
+	sr, _ := cbor.Encode(cbor.NewMap(cbor.KV{Key: uint64(0), Val: bytes.Repeat([]byte{0}, 52)}))
+	ss, _ := cbor.Encode(cbor.NewMap(cbor.KV{Key: uint64(0), Val: []any{}}, cbor.KV{Key: uint64(1), Val: uint64(42)}, cbor.KV{Key: uint64(2), Val: bytes.Repeat([]byte{0}, 52)}))
+	return &ServicesVector{
+		QuotaResponse:     hex.EncodeToString(q),
+		RateLimitedBody:   hex.EncodeToString(rl),
+		SubscribeRequest:  hex.EncodeToString(sr),
+		SubscribeResponse: hex.EncodeToString(ss),
+	}
+}
+
+// verifyServices checks the §12 shapes reproduce byte-identically.
+func verifyServices(v *ServicesVector) error {
+	if v == nil {
+		return errors.New("spt1_1: services missing")
+	}
+	want := genServices()
+	if v.QuotaResponse != want.QuotaResponse {
+		return errors.New("spt1_1: quota_response differs")
+	}
+	if v.RateLimitedBody != want.RateLimitedBody {
+		return errors.New("spt1_1: rate_limited_body differs")
+	}
+	if v.SubscribeRequest != want.SubscribeRequest {
+		return errors.New("spt1_1: subscribe_request differs")
+	}
+	if v.SubscribeResponse != want.SubscribeResponse {
+		return errors.New("spt1_1: subscribe_response differs")
 	}
 	return nil
 }

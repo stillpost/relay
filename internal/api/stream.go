@@ -12,6 +12,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha512"
+	"encoding/binary"
 	"encoding/hex"
 	"net/http"
 	"sync"
@@ -91,6 +94,7 @@ type streamConn struct {
 	dev       *store.Device
 	requestID []byte
 	pushed    map[string]bool // message IDs already pushed on this socket
+	resumed   bool            // a valid §12.1 resume token was presented
 	start     bool
 }
 
@@ -112,7 +116,7 @@ func (c *streamConn) send(ctx context.Context, frame []byte) error {
 // handleSubscribe binds the stream to the authenticated device. The reply
 // itself is a fetch-format body carrying the current backlog; later pushes
 // reuse the same request ID.
-func (s *Server) handleSubscribe(req *request) (uint64, *cbor.Map) {
+func (s *Server) handleSubscribe(req *request, body *cbor.Map) (uint64, *cbor.Map) {
 	c := req.stream
 	if c.start {
 		// One subscription per socket; the pusher owns its state now.
@@ -123,8 +127,18 @@ func (s *Server) handleSubscribe(req *request) (uint64, *cbor.Map) {
 		if n, err := s.st.PrekeyCount(c.dev.AccountID, c.dev.DeviceID, s.cfg.Clock.Now()); err == nil {
 			left = uint64(n)
 		}
-		body, _ := protocol.EncodeFetchResponse(nil, &left)
-		return protocol.StatusOK, body
+		resp, _ := protocol.EncodeFetchResponse(nil, &left)
+		appendResumeToken(s, resp, c.dev.AccountID, c.dev.DeviceID, s.cfg.Clock.Now())
+		return protocol.StatusOK, resp
+	}
+	// SPT/1.1 §12.1: a presented resume token is advisory. A valid one
+	// marks the session as resuming; anything else degrades silently.
+	if body != nil {
+		if v, ok := body.GetUint(0); ok {
+			if tok, err := cbor.AsBytes(v); err == nil && validResumeToken(s.keys.ResumeKey, tok, req.dev.AccountID, req.dev.DeviceID, s.cfg.Clock.Now()) {
+				c.resumed = true
+			}
+		}
 	}
 	c.dev = req.dev
 	c.requestID = append([]byte(nil), req.env.RequestID...)
@@ -141,13 +155,14 @@ func (s *Server) handleSubscribe(req *request) (uint64, *cbor.Map) {
 	if n, err := s.st.PrekeyCount(req.dev.AccountID, req.dev.DeviceID, s.cfg.Clock.Now()); err == nil {
 		left = uint64(n)
 	}
-	body, err := protocol.EncodeFetchResponse(fi, &left)
+	resp, err := protocol.EncodeFetchResponse(fi, &left)
 	if err != nil {
 		return protocol.StatusInternalError, nil
 	}
+	appendResumeToken(s, resp, req.dev.AccountID, req.dev.DeviceID, s.cfg.Clock.Now())
 	c.start = true
 	s.hub.add(c)
-	return protocol.StatusOK, body
+	return protocol.StatusOK, resp
 }
 
 // pushLoop delivers newly queued envelopes as they arrive.
@@ -323,4 +338,48 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			c.kick()
 		}
 	}
+}
+
+// resumeTTL is the §12.1 token lifetime: ten minutes.
+const resumeTTL = 10 * time.Minute
+
+// mintResumeToken builds `exp || HMAC-SHA-384(key, label || acct || dev || exp)`
+// with exp = now + 600 (§12.1). The construction is relay-internal; the
+// client treats the token as opaque.
+func mintResumeToken(key []byte, acct, device []byte, now time.Time) []byte {
+	exp := uint64(now.Add(resumeTTL).Unix())
+	mac := hmac.New(sha512.New384, key)
+	mac.Write([]byte("Stillpost SPT/1.1 stream resume"))
+	mac.Write(acct)
+	mac.Write(device)
+	var e [4]byte
+	binary.BigEndian.PutUint32(e[:], uint32(exp))
+	mac.Write(e[:])
+	return append(e[:], mac.Sum(nil)...)
+}
+
+// validResumeToken verifies a presented §12.1 token.
+func validResumeToken(key, tok []byte, acct, device []byte, now time.Time) bool {
+	if len(tok) < 4+48 {
+		return false
+	}
+	exp := binary.BigEndian.Uint32(tok[:4])
+	if uint64(exp) <= uint64(now.Unix()) {
+		return false
+	}
+	mac := hmac.New(sha512.New384, key)
+	mac.Write([]byte("Stillpost SPT/1.1 stream resume"))
+	mac.Write(acct)
+	mac.Write(device)
+	mac.Write(tok[:4])
+	return hmac.Equal(mac.Sum(nil), tok[4:])
+}
+
+// appendResumeToken adds the fresh §12.1 token (label 2) to a successful
+// SUBSCRIBE response.
+func appendResumeToken(s *Server, body *cbor.Map, acct, device []byte, now time.Time) {
+	if s.keys.ResumeKey == nil || body == nil {
+		return
+	}
+	body.Pairs = append(body.Pairs, cbor.KV{Key: uint64(2), Val: mintResumeToken(s.keys.ResumeKey, acct, device, now)})
 }

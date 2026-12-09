@@ -385,10 +385,10 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 	// requests, but prekey uploads, profile publishes and pairing beacons
 	// each write state, and one IP may legitimately carry many devices.
 	switch op {
-	case protocol.OpSend, protocol.OpPrekeyUpload, protocol.OpProfilePublish, protocol.OpProfileAvatar, protocol.OpPairingOpen, protocol.OpAccountDelete, protocol.OpManifestUpdate, protocol.OpSyncGet:
+	case protocol.OpSend, protocol.OpPrekeyUpload, protocol.OpProfilePublish, protocol.OpProfileAvatar, protocol.OpPairingOpen, protocol.OpAccountDelete, protocol.OpManifestUpdate, protocol.OpSyncGet, protocol.OpQuotaGet:
 		key := hex.EncodeToString(req.dev.DeviceID)
-		if !s.devLmt.allow(key, now) {
-			return protocol.StatusRateLimited, nil
+		if ok, retry := s.devLmt.try(key, now); !ok {
+			return rateLimited(retry)
 		}
 	}
 	// SPT/1.1 §6.2: once the account manifest has lapsed, every
@@ -442,11 +442,13 @@ func (s *Server) dispatchRegistered(req *request, op uint64, body *cbor.Map, now
 		return s.handleSyncPut(req, body, now)
 	case protocol.OpSyncGet:
 		return s.handleSyncGet(req, body)
+	case protocol.OpQuotaGet:
+		return s.handleQuotaGet(req, now)
 	case protocol.OpSubscribe:
 		if req.stream == nil {
 			return protocol.StatusUnsupportedOperation, nil // stream only
 		}
-		return s.handleSubscribe(req)
+		return s.handleSubscribe(req, body)
 	default:
 		// Extension registry discipline (§30.1): unknown or unadvertised
 		// operations fail deterministically.
@@ -1079,8 +1081,8 @@ func (s *Server) handleLookup(req *request, body *cbor.Map, now time.Time) (uint
 	// target account. Without this, one attacker could drain a victim's
 	// prekey pool from many addresses at once and leave it unable to
 	// receive letters or call offers.
-	if !s.lookupLmt.allow("a:"+hex.EncodeToString(acct.ID), now) {
-		return protocol.StatusRateLimited, nil
+	if ok, retry := s.lookupLmt.try("a:"+hex.EncodeToString(acct.ID), now); !ok {
+		return rateLimited(retry)
 	}
 	// Reservations are deliberately never reclaimed on a timeout: clients
 	// seal from cached bundles hours after the lookup, so handing the same
@@ -1365,8 +1367,8 @@ func (s *Server) handleSend(req *request, body *cbor.Map, now time.Time) (uint64
 	// The IP limiter counts requests; this counts letters. A fan-out of a
 	// 256-member group is legitimate, a blast of ten thousand envelopes
 	// from one device is not.
-	if !s.sendLmt.allowN(hex.EncodeToString(req.dev.DeviceID), len(blobs), now) {
-		return protocol.StatusRateLimited, nil
+	if ok, retry := s.sendLmt.tryN(hex.EncodeToString(req.dev.DeviceID), len(blobs), now); !ok {
+		return rateLimited(retry)
 	}
 	signPub, err := cryptox.ParseMLDSASPKI(req.dev.SigningSPKI)
 	if err != nil {
@@ -1704,8 +1706,69 @@ func (l *ipLimiter) allow(ip string, now time.Time) bool {
 	return l.allowN(ip, 1, now)
 }
 
+// try consumes one hit and reports, when refused, how long until the
+// same key is likely to succeed again (SPT/1.1 §12.3).
+func (l *ipLimiter) try(ip string, now time.Time) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := now.Add(-l.window)
+	kept := l.hits[ip][:0]
+	earliest := now.Add(l.window)
+	for _, t := range l.hits[ip] {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+			if t.Before(earliest) {
+				earliest = t
+			}
+		}
+	}
+	if len(kept)+1 > l.max {
+		l.hits[ip] = kept
+		return false, earliest.Add(l.window).Sub(now)
+	}
+	kept = append(kept, now)
+	l.hits[ip] = kept
+	return true, 0
+}
+
+// rateLimited builds the RATE_LIMITED response with its optional
+// retry_after_seconds body (§12.3): at least one second, never a zero.
+func rateLimited(retry time.Duration) (uint64, *cbor.Map) {
+	secs := int64(retry.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	return protocol.StatusRateLimited, &cbor.Map{Pairs: []cbor.KV{{Key: uint64(0), Val: uint64(secs)}}}
+}
+
 // allowN consumes n hits in one window slot-set; a send of 200 envelopes
 // is one request but two hundred letters.
+// tryN is allowN (all-or-nothing) with the §12.3 retry hint on refusal.
+func (l *ipLimiter) tryN(ip string, n int, now time.Time) (bool, time.Duration) {
+	if n < 1 {
+		n = 1
+	}
+	if l.allowN(ip, n, now) {
+		return true, 0
+	}
+	return false, l.retryIn(ip, now)
+}
+
+// retryIn reports how long until the key is likely to succeed again,
+// without consuming anything (§12.3).
+func (l *ipLimiter) retryIn(ip string, now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := now.Add(-l.window)
+	earliest := now.Add(l.window)
+	for _, t := range l.hits[ip] {
+		if t.After(cutoff) && t.Before(earliest) {
+			earliest = t
+		}
+	}
+	return earliest.Add(l.window).Sub(now)
+}
+
 func (l *ipLimiter) allowN(ip string, n int, now time.Time) bool {
 	if n < 1 {
 		n = 1
@@ -1791,8 +1854,8 @@ func (s *Server) handleSyncPut(req *request, body *cbor.Map, now time.Time) (uin
 	if err != nil || len(blob) > syncBlobCap {
 		return protocol.StatusInvalidEnvelope, nil
 	}
-	if !s.sendLmt.allowN(hex.EncodeToString(req.dev.DeviceID), 1, now) {
-		return protocol.StatusRateLimited, nil
+	if ok, retry := s.sendLmt.tryN(hex.EncodeToString(req.dev.DeviceID), 1, now); !ok {
+		return rateLimited(retry)
 	}
 	stored, err := s.st.SyncPut(req.dev.AccountID, gen, blob)
 	if errors.Is(err, store.ErrSyncConflict) {
@@ -1966,4 +2029,21 @@ func (s *Server) handleManifestUpdate(req *request, body *cbor.Map, now time.Tim
 	}
 	out := cbor.NewMap(cbor.KV{Key: uint64(0), Val: uint64(dropped)})
 	return protocol.StatusOK, out
+}
+
+// handleQuotaGet (SPT/1.1 §12.2): the account's transfer-storage usage
+// against its quota. A quota of zero means unlimited.
+func (s *Server) handleQuotaGet(req *request, now time.Time) (uint64, *cbor.Map) {
+	used, err := s.st.TransferUsage(req.dev.AccountID, now)
+	if err != nil {
+		return protocol.StatusInternalError, nil
+	}
+	quota := uint64(s.cfg.TransferQuota)
+	if s.cfg.TransferQuota < 0 {
+		quota = 0 // §12.2: unlimited reports as zero
+	}
+	return protocol.StatusOK, &cbor.Map{Pairs: []cbor.KV{
+		{Key: uint64(0), Val: uint64(used)},
+		{Key: uint64(1), Val: quota},
+	}}
 }

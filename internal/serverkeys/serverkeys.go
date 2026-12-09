@@ -8,6 +8,7 @@ package serverkeys
 import (
 	"crypto/mldsa"
 	"crypto/mlkem"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,9 @@ type Keys struct {
 	ServiceEncryptionSKI  []byte
 	Descriptor            *protocol.Descriptor
 	DescriptorCOSE        []byte
+	// ResumeKey (SPT/1.1 §12.1): HMAC-SHA-384 key for stream resume
+	// tokens, derived from the service signing seed.
+	ResumeKey []byte
 }
 
 type persistedKeys struct {
@@ -122,6 +126,8 @@ func Load(dataDir, baseURL string, lifetime time.Duration, now time.Time, vapidP
 	k.ServerID = cryptox.ServerID(k.RootSPKI)
 	k.ServiceSigningKID = cryptox.Fingerprint(k.ServiceSigningSPKI)
 	k.ServiceEncryptionSKI = cryptox.Fingerprint(k.ServiceEncryptionSPKI)
+	rk := sha512.Sum384(append([]byte("Stillpost stream resume key"), signSeed...))
+	k.ResumeKey = rk[:]
 
 	k.Descriptor = &protocol.Descriptor{
 		ProtocolVersion:       1,
