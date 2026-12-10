@@ -1,7 +1,7 @@
 package api
 
-// Real-time delivery over WebSocket (specification §15.6, product plan
-// §6.4). Every application frame is one complete SPT/1 envelope: the client
+// Real-time delivery over WebSocket (specification §15.6). Every
+// application frame is one complete SPT/1 envelope: the client
 // sends CONTROL_REQUEST envelopes exactly as it would POST them, and the
 // relay answers each with its CONTROL_RESPONSE. SUBSCRIBE binds the socket
 // to the authenticated device; the relay then pushes queued envelopes as

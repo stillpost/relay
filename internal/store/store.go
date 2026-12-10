@@ -1,8 +1,8 @@
 // Package store defines the server persistence interfaces and provides an
 // in-memory, mutex-protected implementation suitable for single-host
 // operation, development, and tests. A PostgreSQL implementation for
-// horizontally scaled deployments follows the same interface (product plan
-// §6.4); it is intentionally not required for the first vertical slice.
+// horizontally scaled deployments follows the same interface; it is
+// intentionally not required for the first vertical slice.
 //
 // The store never sees peer-message plaintext or any user private key: it
 // holds public identity material, opaque envelope bytes, queue state, and
