@@ -1,7 +1,7 @@
 // Package testkit builds full SPT/1 client-side material for tests and
 // conformance fixtures: account identities, manifests, prekey records,
 // control and peer envelopes. It is the "second independent
-// implementation" side of the Phase 0 exit gate (product plan §10):
+// implementation" side of the Phase 0 exit gate (conformance):
 // fixtures produced through this kit must be accepted by the server, and
 // server-produced fixtures must verify here.
 package testkit

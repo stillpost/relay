@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Regenerates both SPT/1 fixture files, then has each implementation verify
-# both (product plan §10 Phase 0 exit gate). Expects the protocol
+# both (conformance gate). Expects the protocol
 # repository checked out beside this one.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)

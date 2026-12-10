@@ -2,7 +2,7 @@ package store
 
 // Durable Store on SQLite (pure Go, no cgo). Suited to a single-node relay;
 // the schema keeps to portable SQL so a PostgreSQL implementation of the
-// same interface can follow (product plan §6.4).
+// same interface can follow (the architecture).
 //
 // Deletion is meant to be real (§15.2): secure_delete overwrites freed
 // pages, so an expired queue payload or attachment chunk is not left behind

@@ -11,7 +11,7 @@
 // hand-rolled AES key wrap. The Go standard library ships no RFC 3394
 // implementation, so this package provides one that is pinned to the RFC's
 // official known-answer vectors in aeskw_test.go. Replacing it with a vetted
-// library once one is selected (product plan §14) is a drop-in change.
+// library once one is selected (the design) is a drop-in change.
 package cryptox
 
 import (

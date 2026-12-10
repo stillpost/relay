@@ -1,5 +1,5 @@
 // Package conformance produces and verifies the SPT/1 cross-implementation
-// fixture file (product plan §10, Phase 0 exit gate: "two independent test
+// fixture file (conformance gate: "two independent test
 // programs can create, sign, encrypt, decrypt, and verify the same fixture
 // bytes; invalid fixtures are rejected").
 //
