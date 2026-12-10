@@ -6,3 +6,4 @@ internal/landing/manifest.json
 internal/landing/spec/
 internal/landing/index.html
 internal/landing/og.png
+/target

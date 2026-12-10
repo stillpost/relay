@@ -1,11 +1,18 @@
 # Stillpost Relay
 
-The Stillpost relay: a Go server that holds sealed envelopes until their
-recipients collect them. It implements the Stillpost Protocol's operations — accounts, device
-registration, one-time prekey pools, the per-device queue, profile and
-avatar storage, push wake-ups, and TURN for calls — and it can never read
-a letter: everything client-to-client is end-to-end encrypted, and the
-relay only ever sees routing fields and ciphertext.
+One origin, two protocol editions.
+
+The Rust `pamp-relay` serves the Private Asynchronous Messaging Protocol
+at `/pamp/v1/*`. Every other path is forwarded to the Go relay beside it,
+which keeps SPT/1 and SPT/1.1 clients working at `/v1/*`, with the
+descriptor and its capability list. Older clients see no change.
+
+The Go relay holds sealed envelopes until their recipients collect them.
+It implements accounts, device registration, one-time prekey pools, the
+per-device queue, profile and avatar storage, push wake-ups, and TURN for
+calls. Neither relay can read a letter: everything client-to-client is
+end-to-end encrypted, and the relay only sees routing fields and
+ciphertext.
 
 - [Protocol](https://github.com/stillpost/protocol) — the Stillpost Protocol
   specification and its Rust reference implementation.
@@ -14,7 +21,9 @@ relay only ever sees routing fields and ciphertext.
 
 ## Layout
 
-- `cmd/stillpost-server` — the server binary.
+- `pamp-relay/` — the Rust PAMP relay and the front door.
+- `Cargo.toml` — the Rust workspace.
+- `cmd/stillpost-server` — the Go SPT server binary.
 - `cmd/spt-fixturegen` — regenerates the Go half of the conformance
   vectors.
 - `internal/` — API, store (SQLite or in-memory), web push, TURN.
@@ -28,13 +37,20 @@ relay only ever sees routing fields and ciphertext.
 ```sh
 go test ./...
 go build ./cmd/stillpost-server
+cargo test
 ```
 
-A development relay with plaintext HTTP and an in-memory store:
+A development pair: the legacy relay on an internal port, the Rust relay
+in front on the public port. The legacy upstream is optional; without it
+only `/pamp/v1/*` answers.
 
 ```sh
 go run ./cmd/stillpost-server -addr 127.0.0.1:8443 -plaintext -store memory
+PAMP_LEGACY_UPSTREAM=http://127.0.0.1:8443 cargo run -- 127.0.0.1:8444
 ```
+
+`GET /v1/descriptor` through `127.0.0.1:8444` returns the same bytes as the
+Go relay. `POST /pamp/v1/deposit` is served by Rust.
 
 Cross-implementation conformance against the Rust core (expects the
 protocol repository checked out beside this one):

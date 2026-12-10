@@ -1,0 +1,3 @@
+[workspace]
+members = ["pamp-relay"]
+resolver = "2"
