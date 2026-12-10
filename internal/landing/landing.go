@@ -54,7 +54,7 @@ func Install(mux *http.ServeMux) {
 		http.Redirect(w, r, "/pamp/", http.StatusMovedPermanently)
 	})
 	mux.HandleFunc("GET /spec/pamp/", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/pamp"+strings.TrimPrefix(r.URL.Path, "/spec"), http.StatusMovedPermanently)
+		http.Redirect(w, r, "/pamp/"+strings.TrimPrefix(r.URL.Path, "/spec/pamp/"), http.StatusMovedPermanently)
 	})
 	mux.HandleFunc("GET /clients", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/clients/", http.StatusMovedPermanently)
