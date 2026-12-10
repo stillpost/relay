@@ -44,6 +44,13 @@ func Install(mux *http.ServeMux) {
 		http.Redirect(w, r, "/spec/", http.StatusMovedPermanently)
 	})
 	mux.HandleFunc("GET /spec/", servePage("/spec/", ""))
+	// Old links used /pamp before the pages moved under /spec/.
+	mux.HandleFunc("GET /pamp", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/spec/pamp/", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET /pamp/", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/spec"+r.URL.Path, http.StatusMovedPermanently)
+	})
 	mux.HandleFunc("GET /clients", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/clients/", http.StatusMovedPermanently)
 	})
