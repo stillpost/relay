@@ -1,6 +1,14 @@
 # Changelog
 
+This file has two version lines. `pamp-relay` is the Rust crate (0.1.0 and
+0.2.0). The other sections record the legacy relay history (0.2.0 to
+0.4.1).
+
 ## Unreleased
+
+- No changes yet.
+
+## pamp-relay 0.2.0 — 2026-12-11
 
 - Follow the revised PAMP schemas: fetch reads a capability at field 2 and a
   cursor at field 3, the size class table is 256 to 1 MiB, and the push
@@ -8,7 +16,7 @@
 
 - The PAMP drafts, CDDL, test vectors and landing copy are current.
 
-## 0.4.1 — 2026-12-10
+## Legacy relay 0.4.1 — 2026-12-10
 
 Audit fixes and the Stillpost Protocol 1.1 padding and primary-relay slices, deployed with the frozen 1.1 landing.
 
@@ -44,7 +52,7 @@ Audit fixes and the Stillpost Protocol 1.1 padding and primary-relay slices, dep
   and the `relay.primary` profile key; spec drafted, implementation
   pending.
 
-## 0.4.0 — 2026-12-09
+## Legacy relay 0.4.0 — 2026-12-09
 
 SPT/1.1 §8 Note-to-Self sync.
 
@@ -60,7 +68,7 @@ SPT/1.1 §8 Note-to-Self sync.
 - Deploys advertise capabilities 1,2 (`NOTE_TO_SELF_SYNC` joins
   `DEVICE_REVOCATION`).
 
-## 0.3.0 — 2026-12-08
+## Legacy relay 0.3.0 — 2026-12-08
 
 SPT/1.1 Slices 0–2.
 
@@ -80,7 +88,7 @@ SPT/1.1 Slices 0–2.
   landing pages; delete-log redaction.
 - Deploys advertise capability 2 (`DEVICE_REVOCATION`).
 
-## 0.2.1 — 2026-12-03
+## Legacy relay 0.2.1 — 2026-12-03
 
 - Re-registration: a device whose relay lost the account takes it back.
   REGISTER accepts a returning device when the submitted root matches the
@@ -89,7 +97,7 @@ SPT/1.1 Slices 0–2.
 - Landing page at the relay root: what Stillpost is, served by the relay
   itself, theme-aware diagrams.
 
-## 0.2.0
+## Legacy relay 0.2.0
 
 The relay at first-release parity with the clients.
 
@@ -100,7 +108,7 @@ The relay at first-release parity with the clients.
 - Profiles, groups routing, pairing beacons
 - Per-IP rate limiting on the control endpoint
 
-## 0.1.0
+## Legacy relay 0.1.0
 
 The SPT/1 relay baseline: the protocol core, the control plane, and
 multi-relay accounts.
