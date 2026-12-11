@@ -5,9 +5,15 @@
 //! Locator operations answer `not_found` until key transparency lands.
 //!
 //! Everything outside `/pamp` is forwarded to the legacy SPT/1 and SPT/1.1
-//! relay at `--legacy-upstream`, including `/v1/control`, `/v1/stream`
-//! (not yet) and the descriptor. That keeps older clients on the same
-//! origin; the PAMP routes always win.
+//! relay at `--legacy-upstream`, including `/v1/control`, `/v1/stream` and
+//! the descriptor. That keeps older clients on the same origin; the PAMP
+//! routes always win.
+//!
+//! `/v1/stream` is a WebSocket. The relay completes the handshake with the
+//! legacy relay for the client, then copies bytes both ways without reading
+//! them, so SPT/1 and SPT/1.1 clients keep their live delivery. The
+//! upstream may be `http://`, `ws://`, `https://` or `wss://`; a private CA
+//! for a development relay goes in `PAMP_LEGACY_CA` (PEM file).
 //!
 //! The store is in memory. The relay holds mailbox tokens, envelope sizes
 //! and times. It never holds an account, a root key or plaintext.
@@ -196,7 +202,7 @@ fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result
             "internal",
             "key transparency is not implemented yet",
         )),
-        "push/subscribe" => push_subscribe(relay, headers, &value),
+        "push-subscribe" => push_subscribe(relay, headers, &value),
         _ => Err(Failure::new(
             StatusCode::NOT_FOUND,
             ERR_NOT_FOUND,
@@ -372,11 +378,13 @@ fn push_subscribe(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<V
 
 fn fits_class(len: usize, class: u64) -> bool {
     let max = match class {
-        0 => 255,
-        1 => 1023,
-        2 => 4095,
-        3 => 16_383,
-        4 => 1 << 30,
+        0 => 256,
+        1 => 1_024,
+        2 => 4_096,
+        3 => 16_384,
+        4 => 65_536,
+        5 => 262_144,
+        6 => 1_048_576,
         _ => return false,
     };
     len <= max
@@ -417,17 +425,263 @@ fn as_text(value: &Value) -> Result<&str, Failure> {
     }
 }
 
+/// One legacy upstream: the Host to send, the address to connect to, an
+/// optional path prefix, and whether the connection uses TLS.
+struct Upstream {
+    authority: String,
+    host: String,
+    connect: String,
+    prefix: String,
+    tls: bool,
+}
+
+fn upstream(base: &str) -> Result<Upstream, String> {
+    let (rest, tls, default_port) = if let Some(rest) = base.strip_prefix("http://") {
+        (rest, false, 80)
+    } else if let Some(rest) = base.strip_prefix("https://") {
+        (rest, true, 443)
+    } else if let Some(rest) = base.strip_prefix("ws://") {
+        (rest, false, 80)
+    } else if let Some(rest) = base.strip_prefix("wss://") {
+        (rest, true, 443)
+    } else {
+        return Err("legacy upstream must start with http://, https://, ws:// or wss://".into());
+    };
+    let (authority, prefix) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if authority.contains('@') || authority.is_empty() {
+        return Err("legacy upstream has no plain host".into());
+    }
+    let host = host_of(authority);
+    let has_port = if authority.starts_with('[') {
+        authority.contains("]:")
+    } else {
+        authority.contains(':')
+    };
+    let connect = if has_port {
+        authority.to_string()
+    } else {
+        format!("{authority}:{default_port}")
+    };
+    Ok(Upstream {
+        authority: authority.to_string(),
+        host,
+        connect,
+        prefix: prefix.trim_end_matches('/').to_string(),
+        tls,
+    })
+}
+
+/// The host part of an authority, without the port and without IPv6
+/// brackets, as a TLS server name needs it.
+fn host_of(authority: &str) -> String {
+    if let Some(rest) = authority.strip_prefix('[') {
+        if let Some((host, _)) = rest.split_once(']') {
+            return host.to_string();
+        }
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            host.to_string()
+        }
+        _ => authority.to_string(),
+    }
+}
+
+/// A bidirectional byte stream: a plain TCP socket or a TLS session.
+trait Tunnel: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Tunnel for T {}
+
+/// Builds the TLS client configuration. Public roots always apply; a
+/// development relay's own certificate is added from `PAMP_LEGACY_CA`.
+fn tls_config() -> Result<rustls::ClientConfig, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Ok(path) = std::env::var("PAMP_LEGACY_CA") {
+        let pem = std::fs::read(&path).map_err(|e| format!("PAMP_LEGACY_CA {path}: {e}"))?;
+        let mut added = 0usize;
+        for cert in rustls_pemfile::certs(&mut std::io::BufReader::new(&pem[..])) {
+            let cert = cert.map_err(|e| format!("PAMP_LEGACY_CA {path}: {e}"))?;
+            roots
+                .add(cert)
+                .map_err(|e| format!("PAMP_LEGACY_CA {path}: {e}"))?;
+            added += 1;
+        }
+        if added == 0 {
+            return Err(format!("PAMP_LEGACY_CA {path}: no certificates"));
+        }
+    }
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(config)
+}
+
+/// Opens the connection to the legacy relay, with TLS when the upstream is
+/// `https://` or `wss://`.
+async fn connect_upstream(target: &Upstream) -> Result<Box<dyn Tunnel>, String> {
+    let tcp = tokio::net::TcpStream::connect(&target.connect)
+        .await
+        .map_err(|e| format!("connect {}: {e}", target.connect))?;
+    let _ = tcp.set_nodelay(true);
+    if !target.tls {
+        return Ok(Box::new(tcp));
+    }
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(tls_config()?));
+    let name = rustls::pki_types::ServerName::try_from(target.host.clone())
+        .map_err(|_| format!("bad TLS server name {}", target.host))?;
+    let stream = connector
+        .connect(name, tcp)
+        .await
+        .map_err(|e| format!("TLS to {}: {e}", target.authority))?;
+    Ok(Box::new(stream))
+}
+
+/// Finds the end of an HTTP head (`\r\n\r\n`).
+fn head_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+/// Tunnels one WebSocket upgrade to the legacy relay. The relay performs
+/// the handshake on the client's behalf and then copies bytes both ways,
+/// so it never parses, re-frames or re-signs a stream frame.
+async fn websocket(relay: std::sync::Arc<Relay>, mut req: Request) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let Some(base) = relay.legacy.clone() else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let target = match upstream(&base) {
+        Ok(target) => target,
+        Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
+    };
+    let path = req
+        .uri()
+        .path_and_query()
+        .map_or("/", |p| p.as_str())
+        .to_string();
+    if req.headers().get("sec-websocket-key").is_none() {
+        return (StatusCode::BAD_REQUEST, "no Sec-WebSocket-Key").into_response();
+    }
+
+    // Register the client side of the upgrade before the 101 goes out.
+    let downstream = hyper::upgrade::on(&mut req);
+
+    let mut head = format!(
+        "GET {}{} HTTP/1.1\r\nHost: {}\r\n",
+        target.prefix, path, target.authority
+    );
+    for (name, value) in req.headers() {
+        if matches!(
+            name.as_str(),
+            "host" | "connection" | "upgrade" | "content-length" | "transfer-encoding"
+        ) {
+            continue;
+        }
+        if let Ok(value) = value.to_str() {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    head.push_str("Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
+
+    let mut stream = match connect_upstream(&target).await {
+        Ok(stream) => stream,
+        Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
+    };
+    if let Err(e) = stream.write_all(head.as_bytes()).await {
+        return (StatusCode::BAD_GATEWAY, e.to_string()).into_response();
+    }
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let end = loop {
+        if let Some(end) = head_end(&buf) {
+            break end;
+        }
+        if buf.len() > 64 << 10 {
+            return (StatusCode::BAD_GATEWAY, "legacy relay sent a huge head").into_response();
+        }
+        match stream.read(&mut chunk).await {
+            Ok(0) => {
+                return (StatusCode::BAD_GATEWAY, "legacy relay closed the stream").into_response();
+            }
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or_default().to_string();
+    let code: u16 = status_line
+        .split(' ')
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(StatusCode::BAD_GATEWAY.as_u16());
+    if code != StatusCode::SWITCHING_PROTOCOLS.as_u16() {
+        return (
+            StatusCode::BAD_GATEWAY,
+            format!("legacy relay refused the stream upgrade: {status_line}"),
+        )
+            .into_response();
+    }
+
+    // Bytes after the head are already stream data; keep their order.
+    let leftover = buf[end + 4..].to_vec();
+    let mut response = Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "websocket");
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        let lower = name.to_ascii_lowercase();
+        if !matches!(
+            lower.as_str(),
+            "sec-websocket-accept"
+                | "sec-websocket-protocol"
+                | "sec-websocket-extensions"
+                | "set-cookie"
+        ) {
+            continue;
+        }
+        response = response.header(name, value.trim());
+    }
+    let Ok(response) = response.body(axum::body::Body::empty()) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "bad upgrade response").into_response();
+    };
+
+    tokio::spawn(async move {
+        let Ok(upgraded) = downstream.await else {
+            return;
+        };
+        let mut client = hyper_util::rt::TokioIo::new(upgraded);
+        if !leftover.is_empty() && client.write_all(&leftover).await.is_err() {
+            return;
+        }
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+    });
+    response
+}
+
 /// Forwards one legacy request to the SPT relay.
 async fn legacy(State(relay): State<std::sync::Arc<Relay>>, req: Request) -> Response {
     let Some(base) = relay.legacy.clone() else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    if req.headers().get(header::UPGRADE).is_some() {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            "WebSocket upgrade is not proxied yet; connect the legacy relay directly",
-        )
-            .into_response();
+    let upgrade = req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if upgrade {
+        return websocket(relay, req).await;
     }
     let method = req.method().as_str().to_string();
     let path = req
@@ -486,6 +740,45 @@ async fn legacy(State(relay): State<std::sync::Arc<Relay>>, req: Request) -> Res
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_schemes_and_ports() {
+        let plain = upstream("http://127.0.0.1:18443").unwrap();
+        assert!(!plain.tls);
+        assert_eq!(plain.connect, "127.0.0.1:18443");
+        assert_eq!(plain.host, "127.0.0.1");
+
+        let tls = upstream("https://relay.example.org").unwrap();
+        assert!(tls.tls);
+        assert_eq!(tls.connect, "relay.example.org:443");
+        assert_eq!(tls.host, "relay.example.org");
+        assert_eq!(tls.prefix, "");
+
+        let wss = upstream("wss://relay.example.org:9443/legacy").unwrap();
+        assert!(wss.tls);
+        assert_eq!(wss.connect, "relay.example.org:9443");
+        assert_eq!(wss.prefix, "/legacy");
+
+        let ws = upstream("ws://127.0.0.1").unwrap();
+        assert!(!ws.tls);
+        assert_eq!(ws.connect, "127.0.0.1:80");
+
+        assert!(upstream("relay.example.org").is_err());
+        assert!(upstream("https://").is_err());
+    }
+
+    #[test]
+    fn host_drops_brackets_and_port_only() {
+        assert_eq!(host_of("example.org:8443"), "example.org");
+        assert_eq!(host_of("example.org"), "example.org");
+        assert_eq!(host_of("[::1]:8443"), "::1");
+        assert_eq!(host_of("[::1]"), "::1");
+    }
 }
 
 fn collect(response: ureq::Response) -> (u16, Vec<(String, Vec<u8>)>, Vec<u8>) {

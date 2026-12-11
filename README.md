@@ -50,7 +50,22 @@ PAMP_LEGACY_UPSTREAM=http://127.0.0.1:8443 cargo run -- 127.0.0.1:8444
 ```
 
 `GET /v1/descriptor` through `127.0.0.1:8444` returns the same bytes as the
-Go relay. `POST /pamp/v1/deposit` is served by Rust.
+Go relay. `POST /pamp/v1/deposit` is served by Rust. The `/v1/stream`
+WebSocket is tunnelled to the Go relay byte for byte, so older clients keep
+their live delivery. The upstream URL may use `http://`, `https://`,
+`ws://` or `wss://`.
+
+A development relay makes its own self-signed TLS certificate in
+`<data>/tls-cert.pem`. Point the tunnel at that file so it trusts it:
+
+```sh
+PAMP_LEGACY_CA=/tmp/sptdata/tls-cert.pem \
+PAMP_LEGACY_UPSTREAM=https://localhost:8443 \
+  cargo run -- 127.0.0.1:8444
+```
+
+`scripts/stream-tls-check.sh` starts the real Go relay over TLS and runs
+the ignored `go_relay` test against it.
 
 Cross-implementation conformance against the Rust core (expects the
 protocol repository checked out beside this one):

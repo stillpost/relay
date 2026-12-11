@@ -9,7 +9,7 @@ It speaks the HTTPS binding from the relay draft: deterministic CBOR over
 This is the first slice. It implements:
 
 - `deposit`, `fetch`, `ack`, `prekey-count`, `mailbox-delete`
-- `push/subscribe` (returns a wake-up token; sends no wake-up yet)
+- `push-subscribe` (returns a wake-up token; sends no wake-up yet)
 
 `locator-get` and `locator-resolve` answer `not_found`, and
 `locator-publish` answers 501, until key transparency lands. The store is

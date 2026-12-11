@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- No changes yet.
+- Follow the revised PAMP schemas: fetch reads a capability at field 2 and a
+  cursor at field 3, the size class table is 256 to 1 MiB, and the push
+  operation is `push-subscribe`.
+
+- The PAMP drafts, CDDL, test vectors and landing copy are current.
 
 ## 0.4.1 — 2026-12-10
 

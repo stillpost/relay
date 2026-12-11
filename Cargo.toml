@@ -1,3 +1,7 @@
 [workspace]
 members = ["pamp-relay"]
 resolver = "2"
+
+[patch.crates-io]
+pamp = { path = "../protocol/pamp" }
+stillpost-client = { path = "../client" }
