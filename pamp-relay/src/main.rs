@@ -12,6 +12,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr: SocketAddr = addr.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let mut relay = Relay::new();
+    match std::env::var("PAMP_HOME_KEY") {
+        Ok(hex_seed) => {
+            let seed = hex::decode(hex_seed.trim())
+                .map_err(|e| format!("PAMP_HOME_KEY is not hex: {e}"))?;
+            relay = relay
+                .with_home_key(&seed)
+                .map_err(|e| format!("PAMP_HOME_KEY: {e}"))?;
+            println!("  home signing key: from PAMP_HOME_KEY");
+        }
+        Err(_) => {
+            println!("  home signing key: ephemeral (set PAMP_HOME_KEY to persist)");
+        }
+    }
     if let Ok(upstream) = std::env::var("PAMP_LEGACY_UPSTREAM") {
         println!("  legacy SPT relay: {upstream}");
         relay = relay.with_legacy(upstream);

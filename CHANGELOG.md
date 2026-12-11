@@ -6,7 +6,11 @@ This file has two version lines. `pamp-relay` is the Rust crate (0.1.0 and
 
 ## Unreleased
 
-- No changes yet.
+- Signed deposit acknowledgements: the relay signs `{seq, sig}` acks with
+  a composite ML-DSA-87 plus Ed448 home key (`PAMP_HOME_KEY` hex seed of
+  153 bytes, else ephemeral) and serves the canonical public key at
+  `GET /pamp/v1/home-key`. Edition-0 clients that ignore the signature
+  keep working.
 
 ## pamp-relay 0.2.0 — 2026-12-11
 

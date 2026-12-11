@@ -11,6 +11,8 @@ readme = "README.md"
 [dependencies]
 pamp = "0.4.2"
 axum = "0.8"
+sha2 = "0.11"
+hex = "0.4"
 hyper = { version = "1", features = ["http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "io-util"] }

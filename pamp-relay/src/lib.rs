@@ -26,14 +26,53 @@ use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get as axum_get, post};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use pamp::cbor::{Value, decode, encode};
+use pamp::crypto::{RootPublicKey, RootSecretKey, root_keygen, root_sign};
 use pamp::{DepositRequest, Envelope, FetchRequest, RelayError};
+use sha2::{Digest, Sha512};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const EDITION: &str = "0";
 const FETCH_CAP: usize = 100;
+
+/// The home's signing key. The relay signs every deposit acknowledgement
+/// with it; clients fetch the public key from `/pamp/v1/home-key`, pin it
+/// and verify every ack. The key material is the composite ML-DSA-87 plus
+/// Ed448 suite of the core document.
+pub struct HomeKey {
+    sk: RootSecretKey,
+    /// Canonical public key encoding, served verbatim at `/pamp/v1/home-key`.
+    pk: Vec<u8>,
+    /// SHA-512 of `pk`, cut to 32 bytes; goes into every signed ack.
+    id: [u8; 32],
+}
+
+impl HomeKey {
+    /// Generates an ephemeral key. Fine for development; production sets
+    /// `PAMP_HOME_KEY` so the key survives a restart.
+    pub fn generate() -> Self {
+        let (sk, pk) = root_keygen().expect("home keygen");
+        Self::new(sk, pk)
+    }
+
+    /// Derives the key from a 153-byte seed: 57 Ed448, 32 ML-DSA, 64 ML-KEM.
+    pub fn from_seed(seed: &[u8]) -> Result<Self, String> {
+        let sk = RootSecretKey::from_seed(seed).map_err(|e| e.to_string())?;
+        let pk = sk.public();
+        Ok(Self::new(sk, pk))
+    }
+
+    fn new(sk: RootSecretKey, pk: RootPublicKey) -> Self {
+        let pk = pk.to_bytes();
+        let digest = Sha512::digest(&pk);
+        let mut id = [0u8; 32];
+        id.copy_from_slice(&digest[..32]);
+        Self { sk, pk, id }
+    }
+}
 
 /// One stored envelope.
 #[derive(Clone)]
@@ -59,6 +98,7 @@ pub struct Relay {
     pushes: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
     /// Base URL of the legacy SPT relay. `None` disables the fallback.
     legacy: Option<String>,
+    home: HomeKey,
 }
 
 impl Relay {
@@ -72,11 +112,19 @@ impl Relay {
         self
     }
 
+    /// Sets the home signing key from a 153-byte seed. Without it the relay
+    /// generates an ephemeral key at startup.
+    pub fn with_home_key(mut self, seed: &[u8]) -> Result<Self, String> {
+        self.home = HomeKey::from_seed(seed)?;
+        Ok(self)
+    }
+
     /// Builds the HTTP router. PAMP paths go to this crate; every other
     /// path goes to the legacy relay.
     pub fn router(self) -> Router {
         Router::new()
             .route("/pamp/v1/{op}", post(handle))
+            .route("/pamp/v1/home-key", axum_get(home_key))
             .fallback(legacy)
             .with_state(std::sync::Arc::new(self))
     }
@@ -88,6 +136,7 @@ impl Default for Relay {
             mailboxes: Mutex::new(HashMap::new()),
             pushes: Mutex::new(HashMap::new()),
             legacy: None,
+            home: HomeKey::generate(),
         }
     }
 }
@@ -172,6 +221,16 @@ async fn handle(
         Ok(value) => cbor_response(StatusCode::OK, value),
         Err(f) => problem(f),
     }
+}
+
+/// Serves the home's canonical public key. Clients pin it and verify every
+/// deposit acknowledgement against it.
+async fn home_key(State(relay): State<std::sync::Arc<Relay>>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        relay.home.pk.clone(),
+    )
+        .into_response()
 }
 
 fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result<Value, Failure> {
@@ -288,7 +347,7 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
         .iter()
         .find(|e| e.envelope.body == req.envelope.body)
     {
-        return Ok(ack_value(entry.seq));
+        return Ok(ack_value(&relay.home, entry.seq, &entry.envelope.body));
     }
     mailbox.next_seq += 1;
     let seq = mailbox.next_seq;
@@ -297,14 +356,40 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
         envelope: req.envelope,
         capability: req.capability,
     });
-    Ok(ack_value(seq))
+    let stored = mailbox.entries.last().expect("just pushed");
+    Ok(ack_value(&relay.home, seq, &stored.envelope.body))
 }
 
-fn ack_value(seq: u64) -> Value {
+/// The signed deposit acknowledgement: `{1: seq, 2: sig}`. The signature
+/// covers the domain-separated input the relay draft defines. Edition-0
+/// clients that ignore field 2 keep working.
+fn ack_value(home: &HomeKey, seq: u64, envelope: &[u8]) -> Value {
+    let bucket = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() / 60)
+        .unwrap_or(0);
+    let msg = ack_input(&home.id, seq, envelope, bucket);
+    let sig = root_sign(&home.sk, &msg);
     Value::Map(vec![
         (Value::Uint(1), Value::Uint(seq)),
-        (Value::Uint(2), Value::Bytes(Vec::new())),
+        (Value::Uint(2), Value::Bytes(sig)),
     ])
+}
+
+/// The signed ack input, exposed so clients and tests can verify a
+/// signature without guessing the encoding: `{1: "pamp/ack/1", 2: seq,
+/// 3: envelope-hash, 4: home-id, 5: time-bucket}`, deterministically
+/// encoded.
+pub fn ack_input(home_id: &[u8; 32], seq: u64, envelope: &[u8], bucket: u64) -> Vec<u8> {
+    let hash = Sha512::digest(envelope);
+    let input = Value::Map(vec![
+        (Value::Uint(1), Value::Text("pamp/ack/1".into())),
+        (Value::Uint(2), Value::Uint(seq)),
+        (Value::Uint(3), Value::Bytes(hash[..32].to_vec())),
+        (Value::Uint(4), Value::Bytes(home_id.to_vec())),
+        (Value::Uint(5), Value::Uint(bucket)),
+    ]);
+    encode(&input).expect("ack input encodes")
 }
 
 fn fetch(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
