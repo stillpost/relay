@@ -1653,9 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "pamp"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0cc524f4e88c103267d6b183048df37fe3cacec55573e0427a4d98d8757c935"
+version = "0.4.3"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",

@@ -381,15 +381,7 @@ fn ack_value(home: &HomeKey, seq: u64, envelope: &[u8]) -> Value {
 /// 3: envelope-hash, 4: home-id, 5: time-bucket}`, deterministically
 /// encoded.
 pub fn ack_input(home_id: &[u8; 32], seq: u64, envelope: &[u8], bucket: u64) -> Vec<u8> {
-    let hash = Sha512::digest(envelope);
-    let input = Value::Map(vec![
-        (Value::Uint(1), Value::Text("pamp/ack/1".into())),
-        (Value::Uint(2), Value::Uint(seq)),
-        (Value::Uint(3), Value::Bytes(hash[..32].to_vec())),
-        (Value::Uint(4), Value::Bytes(home_id.to_vec())),
-        (Value::Uint(5), Value::Uint(bucket)),
-    ]);
-    encode(&input).expect("ack input encodes")
+    pamp::ack_input(home_id, seq, envelope, bucket).expect("ack input encodes")
 }
 
 fn fetch(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
