@@ -48,6 +48,9 @@ pub struct Entry {
 pub struct Mailbox {
     pub next_seq: u64,
     pub entries: Vec<Entry>,
+    /// The capability that opened this mailbox. Later operations must show
+    /// the same one.
+    pub capability: Option<[u8; 32]>,
 }
 
 /// The relay state. Everything is memory-resident.
@@ -273,6 +276,13 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
         .lock()
         .map_err(|_| Failure::internal("store lock"))?;
     let mailbox = boxes.entry(req.mailbox_token).or_default();
+    match mailbox.capability {
+        None => mailbox.capability = Some(req.capability),
+        Some(bound) if bound != req.capability => {
+            return Err(Failure::invalid("capability does not match this mailbox"));
+        }
+        _ => {}
+    }
     if let Some(entry) = mailbox
         .entries
         .iter()
@@ -299,7 +309,7 @@ fn ack_value(seq: u64) -> Value {
 
 fn fetch(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
     let req = FetchRequest::from_value(value).map_err(|e| Failure::invalid(e.to_string()))?;
-    let _cap = capability(headers, ERR_CAPABILITY_MISSING)?;
+    let cap = capability(headers, ERR_CAPABILITY_MISSING)?;
     let boxes = relay
         .mailboxes
         .lock()
@@ -313,6 +323,11 @@ fn fetch(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Fai
             ]));
         }
     };
+    if let Some(bound) = mailbox.capability {
+        if bound != cap {
+            return Err(Failure::invalid("capability does not match this mailbox"));
+        }
+    }
     let mut out = Vec::new();
     let mut cursor = req.from_counter;
     for entry in mailbox
@@ -340,9 +355,14 @@ fn ack(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failu
         .try_into()
         .map_err(|_| Failure::invalid("bad mailbox token"))?;
     let seq = as_uint(get(map, 3)?)?;
-    let _cap = capability(headers, ERR_CAPABILITY_MISSING)?;
+    let cap = capability(headers, ERR_CAPABILITY_MISSING)?;
     if let Ok(mut boxes) = relay.mailboxes.lock() {
         if let Some(mailbox) = boxes.get_mut(&token) {
+            if let Some(bound) = mailbox.capability {
+                if bound != cap {
+                    return Err(Failure::invalid("capability does not match this mailbox"));
+                }
+            }
             mailbox.entries.retain(|e| e.seq != seq);
         }
     }
@@ -355,8 +375,15 @@ fn mailbox_delete(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<V
     let token: [u8; 32] = token
         .try_into()
         .map_err(|_| Failure::invalid("bad mailbox token"))?;
-    let _cap = capability(headers, ERR_CAPABILITY_MISSING)?;
+    let cap = capability(headers, ERR_CAPABILITY_MISSING)?;
     if let Ok(mut boxes) = relay.mailboxes.lock() {
+        if let Some(mailbox) = boxes.get(&token) {
+            if let Some(bound) = mailbox.capability {
+                if bound != cap {
+                    return Err(Failure::invalid("capability does not match this mailbox"));
+                }
+            }
+        }
         boxes.remove(&token);
     }
     Ok(Value::Map(Vec::new()))

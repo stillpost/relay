@@ -9,7 +9,7 @@ repository = "https://github.com/stillpost/pamp-relay"
 readme = "README.md"
 
 [dependencies]
-pamp = "0.4.0"
+pamp = "0.4.2"
 axum = "0.8"
 hyper = { version = "1", features = ["http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -22,7 +22,7 @@ rustls-pemfile = "2"
 webpki-roots = "1"
 
 [dev-dependencies]
-stillpost-client = "0.5.0"
+stillpost-client = "0.5.2"
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
 http = "1"
