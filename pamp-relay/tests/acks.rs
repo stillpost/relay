@@ -150,6 +150,17 @@ async fn deposit_ack_is_signed_and_verifies() {
     );
 }
 
+#[test]
+fn client_and_relay_agree_on_the_ack_input() {
+    let home_id = [3u8; 32];
+    let env = vec![5u8; 40];
+    assert_eq!(
+        pamp_relay::ack_input(&home_id, 9, &env, 12345),
+        stillpost_client::ack_input(&home_id, 9, &env, 12345),
+        "the two ack_input implementations drifted"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_seed_derives_the_same_home_key() {
     async fn serve_and_fetch(relay: pamp_relay::Relay) -> Vec<u8> {

@@ -24,7 +24,7 @@ rustls-pemfile = "2"
 webpki-roots = "1"
 
 [dev-dependencies]
-stillpost-client = "0.5.2"
+stillpost-client = { path = "../../client" }
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
 http = "1"
