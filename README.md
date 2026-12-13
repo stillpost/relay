@@ -14,23 +14,23 @@ calls. Neither relay can read a letter: everything client-to-client is
 end-to-end encrypted, and the relay only sees routing fields and
 ciphertext.
 
-- [Protocol](https://github.com/stillpost/protocol) — the Stillpost Protocol
+- [Protocol](https://github.com/stillpost/protocol): the Stillpost Protocol
   specification and its Rust reference implementation.
-- [Web client](https://github.com/stillpost/client-web) — the browser
+- [Web client](https://github.com/stillpost/client-web): the browser
   client this relay serves.
 
 ## Layout
 
-- `pamp-relay/` — the Rust PAMP relay and the front door.
-- `Cargo.toml` — the Rust workspace.
-- `cmd/stillpost-server` — the Go SPT server binary.
-- `cmd/spt-fixturegen` — regenerates the Go half of the conformance
+- `pamp-relay/`: the Rust PAMP relay and the front door.
+- `Cargo.toml`: the Rust workspace.
+- `cmd/stillpost-server`: the Go SPT server binary.
+- `cmd/spt-fixturegen`: regenerates the Go half of the conformance
   vectors.
-- `internal/` — API, store (SQLite or in-memory), web push, TURN.
-- `internal/conformance` — verifies the fixtures in the protocol
+- `internal/`: API, store (SQLite or in-memory), web push, TURN.
+- `internal/conformance`: verifies the fixtures in the protocol
   repository against this implementation.
-- `deploy/` — container build.
-- `docs/DEPLOYING.md` — running one, including on Fly.io (`fly.toml`).
+- `deploy/`: container build.
+- `docs/DEPLOYING.md`: running one, including on Fly.io (`fly.toml`).
 
 ## Build and test
 
@@ -76,6 +76,6 @@ scripts/conformance.sh
 
 ## Licence
 
-GNU Affero General Public License v3.0 only — the relay is a network
+GNU Affero General Public License v3.0 only: the relay is a network
 service, and anyone running a modified one must offer its users the
 modified source. See `LICENSE` and `NOTICE`.
