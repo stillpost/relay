@@ -1,10 +1,11 @@
 Stillpost
 Copyright 2026 The Stillpost Authors
 
-This repository holds the Stillpost relay. It is licensed under the GNU
-Affero General Public License v3.0 only (see LICENSE): anyone who runs a
-modified relay as a network service must offer its users the modified
-source.
+This repository holds the Stillpost relays. The legacy Go relay (SPT/1 and
+SPT/1.1) is licensed under the GNU Affero General Public License v3.0 only
+(see LICENSE): anyone who runs a modified relay as a network service must
+offer its users the modified source. The Rust PAMP relay in pamp-relay/ is
+licensed under the Mozilla Public License 2.0 (see pamp-relay/LICENSE).
 
 The protocol core, its specification and the browser client are licensed
 separately under Apache License 2.0; see github.com/stillpost/protocol and

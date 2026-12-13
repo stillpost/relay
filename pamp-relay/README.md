@@ -42,3 +42,7 @@ cargo test
 
 The end-to-end test starts the relay on a loopback port and moves a
 message between two `stillpost-client` clients over `HttpTransport`.
+
+## Licence
+
+Mozilla Public License 2.0. See `LICENSE`.

@@ -76,6 +76,10 @@ scripts/conformance.sh
 
 ## Licence
 
-GNU Affero General Public License v3.0 only: the relay is a network
-service, and anyone running a modified one must offer its users the
-modified source. See `LICENSE` and `NOTICE`.
+The legacy Go relay (SPT/1 and SPT/1.1) is licensed under the GNU Affero
+General Public License v3.0 only: it is a network service, and anyone
+running a modified one must offer its users the modified source. See
+`LICENSE` and `NOTICE`.
+
+The Rust PAMP relay in `pamp-relay/` is licensed under the Mozilla Public
+License 2.0; see `pamp-relay/LICENSE`.
