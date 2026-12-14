@@ -348,3 +348,54 @@ async fn legacy_paths_are_forwarded() {
     response.into_reader().read_to_string(&mut body).unwrap();
     assert_eq!(body, "legacy descriptor");
 }
+
+/// The client library against the relay, end to end: Bob registers the
+/// mailbox he fetches, hands Alice a deposit capability out of band,
+/// Alice deposits, Bob receives and acknowledges. Returns when the
+/// client crate catches up to this contract.
+#[tokio::test(flavor = "multi_thread")]
+async fn message_over_http_with_the_client_library() {
+    use stillpost_client::{Client, Config, HttpTransport};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, pamp_relay::Relay::new().router())
+            .await
+            .unwrap();
+    });
+    let url = format!("http://{addr}");
+    let base = std::env::temp_dir().join(format!("pamp-relay-client-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+
+    let (mut alice, _phrase_a) =
+        Client::setup(Config::new(&url, base.join("alice"), "alice")).unwrap();
+    let (mut bob, _phrase_b) = Client::setup(Config::new(&url, base.join("bob"), "bob")).unwrap();
+    let alice_id = alice.account_id().unwrap();
+    let bob_id = bob.account_id().unwrap();
+    let intro = [7u8; 64];
+    let psk = [0u8; 32];
+    alice.open_session(&bob_id, &intro, &psk).unwrap();
+    bob.open_session(&alice_id, &intro, &psk).unwrap();
+
+    let transport = HttpTransport::new(&url);
+    bob.register_session_mailbox(&alice_id, &transport).unwrap();
+    let cap = bob.issue_deposit_capability(&alice_id, &transport).unwrap();
+
+    let ack = alice
+        .send_text(&bob_id, "hello over http", &transport, &cap)
+        .unwrap();
+    assert_eq!(ack.seq, 1);
+
+    let dev = bob.device_capability().unwrap();
+    let got = bob.receive_from(&alice_id, &transport, &dev).unwrap();
+    assert_eq!(got, vec!["hello over http".to_string()]);
+    assert!(
+        bob.receive_from(&alice_id, &transport, &dev)
+            .unwrap()
+            .is_empty(),
+        "the acknowledged entry is deleted"
+    );
+
+    let _ = std::fs::remove_dir_all(base);
+}

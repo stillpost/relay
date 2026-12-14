@@ -264,3 +264,18 @@ async fn the_same_seed_derives_the_same_home_key() {
     let (ka, kb) = tokio::join!(serve_and_fetch(a), serve_and_fetch(b));
     assert_eq!(ka, kb, "the same seed derives the same home key");
 }
+
+/// The relay and the client must build the identical signed ack input,
+/// including the mailbox commitment. This is the lockstep canary: it
+/// fails loudly whenever the two implementations drift.
+#[test]
+fn client_and_relay_agree_on_the_ack_input() {
+    let home_id = [3u8; 32];
+    let env = vec![5u8; 40];
+    let token = [7u8; 32];
+    assert_eq!(
+        pamp_relay::ack_input(&home_id, 9, &env, 12345, &token),
+        stillpost_client::ack_input(&home_id, 9, &env, 12345, &token),
+        "the two ack_input implementations drifted"
+    );
+}
