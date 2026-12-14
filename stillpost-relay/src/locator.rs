@@ -26,6 +26,9 @@
 //! - **resolve** maps a contact token to the label through the index.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::store::Store;
 
 use pamp::cbor::Value;
 use pamp::crypto::{RootSecretKey, root_sign};
@@ -50,6 +53,14 @@ pub enum LocatorError {
     NotFound,
     /// Malformed request (code 2).
     Malformed(String),
+    /// The durable store failed (code 10).
+    Internal(String),
+}
+
+impl From<crate::store::StoreError> for LocatorError {
+    fn from(e: crate::store::StoreError) -> Self {
+        LocatorError::Internal(e.0)
+    }
 }
 
 struct Pending {
@@ -69,6 +80,8 @@ pub struct LocatorLog {
     /// contact-token -> label (locator draft, "Design").
     index: HashMap<[u8; 32], [u8; 32]>,
     merge_delay: u64,
+    /// Write-through persistence; `None` keeps the log in memory only.
+    store: Option<Arc<Store>>,
 }
 
 impl Default for LocatorLog {
@@ -86,12 +99,73 @@ impl LocatorLog {
             pending: Vec::new(),
             index: HashMap::new(),
             merge_delay,
+            store: None,
         }
+    }
+
+    /// Changes the merge delay, keeping everything already logged.
+    pub fn set_merge_delay(&mut self, seconds: u64) {
+        self.merge_delay = seconds;
+    }
+
+    /// Rebuilds the log from a store snapshot and writes through to the
+    /// store from now on. Leaves are recomputed from their records, so
+    /// the root after a restart equals the root before it.
+    pub fn restore(
+        &mut self,
+        store: Arc<Store>,
+        leaves: &[Vec<u8>],
+        pending: &[(Vec<u8>, u64)],
+        index: &[([u8; 32], [u8; 32])],
+    ) -> Result<(), LocatorError> {
+        let decode = |b: &[u8]| {
+            LocatorRecord::decode(b)
+                .map_err(|e| LocatorError::Internal(format!("stored record: {e}")))
+        };
+        for bytes in leaves {
+            let record = decode(bytes)?;
+            let entry =
+                locator_entry(&record).map_err(|e| LocatorError::Internal(e.to_string()))?;
+            let i = self.log.len();
+            self.log.append(entry.leaf_hash());
+            self.by_label.entry(entry.label).or_default().push(i);
+            self.records.push(record);
+        }
+        for (bytes, merge_at) in pending {
+            self.pending.push(Pending {
+                record: decode(bytes)?,
+                merge_at: *merge_at,
+            });
+        }
+        self.index.extend(index.iter().copied());
+        self.store = Some(store);
+        Ok(())
     }
 
     /// Appends every pending record whose merge delay has elapsed, in
     /// commit order.
     pub fn merge_due(&mut self, now: u64) -> Result<(), LocatorError> {
+        if !self.pending.iter().any(|p| p.merge_at <= now) {
+            return Ok(());
+        }
+        // Durable first: the merged records and the remaining queue in
+        // one transaction, then memory.
+        if let Some(store) = &self.store {
+            let mut leaves = Vec::new();
+            let mut rest = Vec::new();
+            for p in &self.pending {
+                let bytes = p
+                    .record
+                    .encode()
+                    .map_err(|e| LocatorError::Internal(e.to_string()))?;
+                if p.merge_at <= now {
+                    leaves.push(bytes);
+                } else {
+                    rest.push((bytes, p.merge_at));
+                }
+            }
+            store.kt_merge(self.log.len(), &leaves, &rest)?;
+        }
         let (due, rest): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|p| p.merge_at <= now);
         self.pending = rest;
         for p in due {
@@ -138,13 +212,33 @@ impl LocatorLog {
                 return Err(LocatorError::Stale);
             }
         }
-        self.pending
-            .retain(|p| kt_label(&p.record.account_id) != label);
         // The proof field is the log's to fill; whatever the publisher
         // put there is dropped (locator draft, "Signing").
         record.kt_proof = empty_proof(0);
-        self.index.insert(record.contact_token, label);
         let merge_at = now.saturating_add(self.merge_delay);
+        // Durable first: the index entry and the new pending queue (the
+        // withdrawn record gone, this one added), then memory.
+        if let Some(store) = &self.store {
+            let mut queue = Vec::new();
+            for p in &self.pending {
+                if kt_label(&p.record.account_id) != label {
+                    let bytes = p
+                        .record
+                        .encode()
+                        .map_err(|e| LocatorError::Internal(e.to_string()))?;
+                    queue.push((bytes, p.merge_at));
+                }
+            }
+            let bytes = record
+                .encode()
+                .map_err(|e| LocatorError::Internal(e.to_string()))?;
+            queue.push((bytes, merge_at));
+            store.kt_index(&record.contact_token, &label)?;
+            store.kt_merge(self.log.len(), &[], &queue)?;
+        }
+        self.pending
+            .retain(|p| kt_label(&p.record.account_id) != label);
+        self.index.insert(record.contact_token, label);
         self.pending.push(Pending { record, merge_at });
         let expected_size = self.log.len() + self.pending.len() as u64;
         // A zero delay merges at once.

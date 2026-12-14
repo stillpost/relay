@@ -31,12 +31,16 @@ The Stillpost relay. One origin, two protocol lines:
   the wire forms the -00 CDDL leaves open are pinned in `pamp::kt`;
 - `onion-forward` (op 12) is not implemented.
 
-PAMP state, the log included, is in memory and empty after a restart.
+PAMP state, the log included, is served from memory. With `PAMP_STORE`
+every mutation is written to SQLite first and the whole state loads back
+at startup, so a restart or a deploy loses nothing; without it, state is
+memory only.
 
 ## Configuration
 
 | Variable | Meaning |
 |---|---|
+| `PAMP_STORE` | path of the SQLite file that makes PAMP state durable; without it state is memory only |
 | `PAMP_HOME_KEY` | 153-byte hex seed of the home signing key; without it the key is ephemeral and every restart breaks clients' pins |
 | `STILLPOST_LEGACY_UPSTREAM` | URL of the legacy relay (`http`, `https`, `ws`, `wss`); without it only `/pamp/v1/*` answers |
 | `STILLPOST_LEGACY_CA` | PEM file trusted for an `https`/`wss` upstream with a private CA |

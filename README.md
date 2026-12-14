@@ -81,7 +81,8 @@ scripts/conformance.sh
 `127.0.0.1:8444` (with the `fly.toml` flags, its `/data` volume and TURN
 on UDP), and `stillpost-relay` on the public port `8443` in front of it.
 If either exits, both stop and the platform restarts the machine. Set
-`PAMP_HOME_KEY` as a secret so the PAMP home key survives restarts.
+`PAMP_HOME_KEY` as a secret so the PAMP home key survives restarts; PAMP
+state persists in `/data/pamp.db` beside the Go relay's database.
 
 ## Licence
 

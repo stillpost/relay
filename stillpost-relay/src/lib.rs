@@ -21,11 +21,15 @@
 //! upstream may be `http://`, `ws://`, `https://` or `wss://`; a private CA
 //! for a development relay goes in `STILLPOST_LEGACY_CA` (PEM file).
 //!
-//! The store is in memory. The home holds capability hashes, mailbox
-//! tokens, envelope sizes and times. It never holds an account, a
+//! The relay serves from memory. With a store (`Relay::with_store`,
+//! `PAMP_STORE` in the binary) every mutation is written to SQLite
+//! first, so a restart loses nothing; without one, state is memory
+//! only. The home holds capability hashes, mailbox tokens, sealed
+//! envelopes and the transparency log. It never holds an account, a
 //! root key, a capability or plaintext.
 
 pub mod locator;
+pub mod store;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -122,6 +126,8 @@ pub struct Relay {
     home: HomeKey,
     /// The key transparency log this home fronts.
     kt: Mutex<locator::LocatorLog>,
+    /// Write-through persistence; `None` keeps everything in memory.
+    store: Option<std::sync::Arc<store::Store>>,
 }
 
 impl Relay {
@@ -145,9 +151,71 @@ impl Relay {
     /// Sets the log's merge delay in seconds (locator draft, "Merge
     /// delay"; default 24 hours). Zero merges at publish, which tests
     /// and single-operator development use.
-    pub fn with_merge_delay(mut self, seconds: u64) -> Self {
-        self.kt = Mutex::new(locator::LocatorLog::new(seconds));
+    pub fn with_merge_delay(self, seconds: u64) -> Self {
+        if let Ok(mut kt) = self.kt.lock() {
+            kt.set_merge_delay(seconds);
+        }
         self
+    }
+
+    /// Opens the SQLite store at `path` (creating it if needed), loads
+    /// every mailbox, capability hash, envelope, hop hash, push endpoint
+    /// and the transparency log back into memory, and writes through to
+    /// it from now on.
+    pub fn with_store(mut self, path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        let store = std::sync::Arc::new(store::Store::open(path.as_ref()).map_err(|e| e.0)?);
+        let snap = store.load().map_err(|e| e.0)?;
+        {
+            let mut boxes = self.mailboxes.lock().map_err(|_| "store lock")?;
+            for mb in snap.mailboxes {
+                let mut mailbox = Mailbox {
+                    next_seq: mb.next_seq,
+                    ..Mailbox::default()
+                };
+                for (scope, hash, expiry) in mb.caps {
+                    match scope {
+                        store::SCOPE_DEPOSIT => mailbox.deposits.insert(hash, expiry),
+                        store::SCOPE_DEVICE => mailbox.devices.insert(hash, expiry),
+                        other => return Err(format!("store: unknown scope {other}")),
+                    };
+                }
+                for (seq, env, acked_by) in mb.entries {
+                    let value = decode(&env).map_err(|e| format!("store: envelope: {e}"))?;
+                    let envelope = Envelope::from_value(&value)
+                        .map_err(|e| format!("store: envelope: {e}"))?;
+                    mailbox.entries.push(Entry {
+                        seq,
+                        envelope,
+                        acked_by,
+                    });
+                }
+                boxes.insert(mb.token, mailbox);
+            }
+        }
+        {
+            let mut hops = self.hops.lock().map_err(|_| "store lock")?;
+            for (hash, expiry, used) in snap.hops {
+                hops.insert(hash, (expiry, used));
+            }
+        }
+        {
+            let mut pushes = self.pushes.lock().map_err(|_| "store lock")?;
+            for (token, endpoint) in snap.pushes {
+                pushes.insert(token, endpoint);
+            }
+        }
+        self.kt
+            .lock()
+            .map_err(|_| "store lock")?
+            .restore(
+                store.clone(),
+                &snap.kt_leaves,
+                &snap.kt_pending,
+                &snap.kt_index,
+            )
+            .map_err(|e| format!("store: log: {e:?}"))?;
+        self.store = Some(store);
+        Ok(self)
     }
 
     /// Builds the HTTP router. PAMP paths go to this crate; every other
@@ -171,6 +239,7 @@ impl Default for Relay {
             legacy: None,
             home: HomeKey::generate(),
             kt: Mutex::new(locator::LocatorLog::default()),
+            store: None,
         }
     }
 }
@@ -348,6 +417,20 @@ fn locator_failure(e: locator::LocatorError) -> Failure {
             "no locator record for this label or token",
         ),
         E::Malformed(d) => Failure::invalid(d),
+        E::Internal(d) => Failure::internal(d),
+    }
+}
+
+/// Runs a write against the store when one is configured. Every caller
+/// writes durably BEFORE changing memory, so a failed write leaves the
+/// relay exactly as it was and the client sees `internal`.
+fn persist(
+    relay: &Relay,
+    write: impl FnOnce(&store::Store) -> store::StoreResult<()>,
+) -> Result<(), Failure> {
+    match &relay.store {
+        Some(store) => write(store).map_err(|e| Failure::internal(e.0)),
+        None => Ok(()),
     }
 }
 
@@ -470,6 +553,9 @@ fn capability_issue(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result
             if scope == 2 && !boxes.contains_key(&token) {
                 // Creation: the home binds the token to the issuer's
                 // device capability, then registers the new one.
+                persist(relay, |st| {
+                    st.create_mailbox(&token, &[(dev_hash, 0), (hash, expiry)])
+                })?;
                 let mailbox = boxes.entry(token).or_default();
                 mailbox.devices.insert(dev_hash, 0);
                 mailbox.devices.insert(hash, expiry);
@@ -482,6 +568,7 @@ fn capability_issue(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result
                 Some(&exp) if live(exp, now) => {}
                 _ => return Err(Failure::invalid("capability does not match this mailbox")),
             }
+            persist(relay, |st| st.put_cap(&token, scope, &hash, expiry))?;
             if scope == 2 {
                 mailbox.devices.insert(hash, expiry);
             } else {
@@ -499,6 +586,7 @@ fn capability_issue(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result
                 .hops
                 .lock()
                 .map_err(|_| Failure::internal("store lock"))?;
+            persist(relay, |st| st.put_hop(&hash, expiry, false))?;
             hops.insert(hash, (expiry, false));
             Ok(Value::Map(Vec::new()))
         }
@@ -516,16 +604,25 @@ fn capability_revoke(relay: &Relay, headers: &HeaderMap, value: &Value) -> Resul
     let dev_hash = cap_hash(&dev);
     let hash = as_hash(get(map, 2)?)?;
     let now = now_secs();
-    if let Ok(mut boxes) = relay.mailboxes.lock() {
-        for mailbox in boxes.values_mut() {
-            let issuer_live = mailbox
+    let mut boxes = relay
+        .mailboxes
+        .lock()
+        .map_err(|_| Failure::internal("store lock"))?;
+    let tokens: Vec<[u8; 32]> = boxes
+        .iter()
+        .filter(|(_, mailbox)| {
+            mailbox
                 .devices
                 .get(&dev_hash)
-                .is_some_and(|&exp| live(exp, now));
-            if issuer_live {
-                mailbox.devices.remove(&hash);
-                mailbox.deposits.remove(&hash);
-            }
+                .is_some_and(|&exp| live(exp, now))
+        })
+        .map(|(token, _)| *token)
+        .collect();
+    persist(relay, |st| st.del_cap(&tokens, &hash))?;
+    for token in &tokens {
+        if let Some(mailbox) = boxes.get_mut(token) {
+            mailbox.devices.remove(&hash);
+            mailbox.deposits.remove(&hash);
         }
     }
     Ok(Value::Map(Vec::new()))
@@ -583,8 +680,10 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
         let seq = entry.seq;
         return Ok(ack_value(&relay.home, seq, &req.mailbox_token, &body));
     }
-    mailbox.next_seq += 1;
-    let seq = mailbox.next_seq;
+    let seq = mailbox.next_seq + 1;
+    let stored = encode(&req.envelope.to_value()).map_err(|e| Failure::internal(e.to_string()))?;
+    persist(relay, |st| st.put_entry(&req.mailbox_token, seq, &stored))?;
+    mailbox.next_seq = seq;
     mailbox.entries.push(Entry {
         seq,
         envelope: req.envelope,
@@ -684,17 +783,30 @@ fn ack(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failu
                 Some(&exp) if live(exp, now) => {}
                 _ => return Err(Failure::invalid("capability does not match this mailbox")),
             }
-            for entry in mailbox.entries.iter_mut() {
-                if entry.seq == seq && !entry.acked_by.contains(&hash) {
-                    entry.acked_by.push(hash);
+            // Plan the change first: the acknowledging device joins the
+            // entry's acked-by list, and every entry all bound devices
+            // have acknowledged is deleted.
+            let devices: Vec<[u8; 32]> = mailbox.devices.keys().copied().collect();
+            let mut acks = Vec::new();
+            let mut gone = Vec::new();
+            for entry in &mailbox.entries {
+                let mut by = entry.acked_by.clone();
+                if entry.seq == seq && !by.contains(&hash) {
+                    by.push(hash);
+                }
+                if devices.iter().all(|d| by.contains(d)) {
+                    gone.push(entry.seq);
+                } else if by.len() != entry.acked_by.len() {
+                    acks.push((entry.seq, by));
                 }
             }
-            let devices: Vec<[u8; 32]> = mailbox.devices.keys().copied().collect();
-            // retain KEEPS the entries the predicate accepts, so keep
-            // exactly those not yet acknowledged by every bound device.
-            mailbox
-                .entries
-                .retain(|e| !devices.iter().all(|d| e.acked_by.contains(d)));
+            persist(relay, |st| st.ack(&token, &acks, &gone))?;
+            for entry in mailbox.entries.iter_mut() {
+                if let Some((_, by)) = acks.iter().find(|(s, _)| *s == entry.seq) {
+                    entry.acked_by = by.clone();
+                }
+            }
+            mailbox.entries.retain(|e| !gone.contains(&e.seq));
         }
     }
     Ok(Value::Map(Vec::new()))
@@ -713,6 +825,7 @@ fn mailbox_delete(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<V
                 _ => return Err(Failure::invalid("capability does not match this mailbox")),
             }
         }
+        persist(relay, |st| st.delete_mailbox(&token))?;
         boxes.remove(&token);
     }
     Ok(Value::Map(Vec::new()))
@@ -725,6 +838,7 @@ fn push_subscribe(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<V
     let _keys = as_bytes(get(map, 3)?)?;
     let _cap = capability(headers, ERR_CAPABILITY_MISSING)?;
     let token = [0u8; 32];
+    persist(relay, |st| st.put_push(&token, endpoint.as_bytes()))?;
     if let Ok(mut pushes) = relay.pushes.lock() {
         pushes.insert(token.to_vec(), endpoint.as_bytes().to_vec());
     }

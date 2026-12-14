@@ -1,6 +1,6 @@
 [package]
 name = "stillpost-relay"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MPL-2.0"
@@ -9,6 +9,7 @@ repository = "https://github.com/stillpost/relay"
 readme = "README.md"
 
 [dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
 pamp = "1.0.4-draft00"
 axum = "0.8"
 sha2 = "0.11"

@@ -4,6 +4,16 @@ This file has two version lines. `stillpost-relay` is the Rust crate,
 named `pamp-relay` up to 0.4.0. The other sections record the legacy Go
 relay history (0.2.0 to 0.4.1).
 
+## stillpost-relay 0.6.0 — 2026-12-14
+
+- PAMP state is durable: with `PAMP_STORE` (deployed as `/data/pamp.db`)
+  every mutation — mailbox creation, capability hashes, deposits,
+  acknowledgements, deletions, hop hashes, push endpoints, the
+  transparency log's merges, pending queue and contact index — is
+  written to SQLite before memory changes, and everything loads back at
+  startup. Log leaves are rebuilt from their records, so the root after
+  a restart equals the root before it.
+
 ## stillpost-relay 0.5.0 — 2026-12-14
 
 - Renamed from `pamp-relay`: the crate is the Stillpost relay, serving

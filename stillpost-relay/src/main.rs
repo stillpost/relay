@@ -26,6 +26,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("  home signing key: ephemeral (set PAMP_HOME_KEY to persist)");
         }
     }
+    match std::env::var("PAMP_STORE") {
+        Ok(path) => {
+            relay = relay
+                .with_store(&path)
+                .map_err(|e| format!("PAMP_STORE {path}: {e}"))?;
+            println!("  PAMP state: {path} (SQLite, durable)");
+        }
+        Err(_) => {
+            println!("  PAMP state: memory only (set PAMP_STORE to persist)");
+        }
+    }
     if let Ok(upstream) = std::env::var("STILLPOST_LEGACY_UPSTREAM") {
         println!("  legacy SPT relay: {upstream}");
         relay = relay.with_legacy(upstream);

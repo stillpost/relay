@@ -12,7 +12,10 @@ set -u
 /stillpost-server -data /data -addr 127.0.0.1:8444 -capabilities 1,2,3 "$@" &
 legacy=$!
 
-STILLPOST_LEGACY_UPSTREAM=http://127.0.0.1:8444 /stillpost-relay 0.0.0.0:8443 &
+# PAMP state lives beside the legacy relay's on the /data volume.
+PAMP_STORE=/data/pamp.db \
+STILLPOST_LEGACY_UPSTREAM=http://127.0.0.1:8444 \
+  /stillpost-relay 0.0.0.0:8443 &
 front=$!
 
 trap 'kill -TERM "$legacy" "$front" 2>/dev/null' TERM INT
