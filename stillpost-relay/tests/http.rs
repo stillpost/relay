@@ -369,8 +369,9 @@ async fn message_over_http_with_the_client_library() {
     let _ = std::fs::remove_dir_all(&base);
 
     let (mut alice, _phrase_a) =
-        Client::setup(Config::new(&url, base.join("alice"), "alice")).unwrap();
-    let (mut bob, _phrase_b) = Client::setup(Config::new(&url, base.join("bob"), "bob")).unwrap();
+        Client::setup(Config::new(base.join("alice"), "alice").with_home(&url)).unwrap();
+    let (mut bob, _phrase_b) =
+        Client::setup(Config::new(base.join("bob"), "bob").with_home(&url)).unwrap();
     let alice_id = alice.account_id().unwrap();
     let bob_id = bob.account_id().unwrap();
     let intro = [7u8; 64];

@@ -247,7 +247,8 @@ fn client(
     url: &str,
 ) -> (Client, stillpost_client::RootAuthority) {
     let (authority, _phrase) = stillpost_client::RootAuthority::generate().unwrap();
-    let client = Client::join(Config::new(url, dir.join(name), name), &authority).unwrap();
+    let client =
+        Client::join(Config::new(dir.join(name), name).with_home(url), &authority).unwrap();
     (client, authority)
 }
 
