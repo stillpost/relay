@@ -1696,9 +1696,9 @@ dependencies = [
 
 [[package]]
 name = "pamp"
-version = "1.0.8-draft00"
+version = "1.0.9-draft00"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0480d2450218e088a9c309233f0b9e89961f6082c1b9394a26b2777593003df8"
+checksum = "c4449f1791d9aec2b78615fa0014bb7a56a42f675324f78fa77b18a8c9c205f8"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",
@@ -2491,9 +2491,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stillpost-client"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61e50c59599fb665f25b5852a73f9cc5f340f1f16de819feeb123a5ebff38b44"
+checksum = "df7508d06898284753b82c8312bc24afab4a085657cec4d604f626dd5f69d0b0"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64",
@@ -2512,11 +2512,12 @@ dependencies = [
  "tokio",
  "ureq",
  "webrtc",
+ "zeroize",
 ]
 
 [[package]]
 name = "stillpost-relay"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "axum",
  "base64",
@@ -2803,9 +2804,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "log",
  "pin-project-lite",
