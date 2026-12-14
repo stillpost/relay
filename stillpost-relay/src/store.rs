@@ -50,7 +50,7 @@ pub struct Snapshot {
     /// `(hash, expiry, used)`.
     pub hops: Vec<([u8; 32], u64, bool)>,
     /// `(token, endpoint)`.
-    pub pushes: Vec<(Vec<u8>, Vec<u8>)>,
+    pub pushes: Vec<PushRow>,
     /// Record CBOR, in leaf order.
     pub kt_leaves: Vec<Vec<u8>>,
     /// `(record CBOR, merge_at)`, in commit order.
@@ -94,6 +94,12 @@ CREATE TABLE IF NOT EXISTS push (
   token BLOB PRIMARY KEY,
   endpoint BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS push_sub (
+  token BLOB PRIMARY KEY,
+  device BLOB NOT NULL,
+  endpoint TEXT NOT NULL,
+  keys BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kt_leaf (
   idx INTEGER PRIMARY KEY,
   record BLOB NOT NULL
@@ -108,6 +114,17 @@ CREATE TABLE IF NOT EXISTS kt_index (
   label BLOB NOT NULL
 );
 ";
+
+/// One push subscription: the wake token the home returned, the hash
+/// of the device capability it was made under, the push endpoint and
+/// the subscription keys (kept for sealed push; a wake-up has no body).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushRow {
+    pub token: [u8; 32],
+    pub device: [u8; 32],
+    pub endpoint: String,
+    pub keys: Vec<u8>,
+}
 
 fn arr32(b: Vec<u8>) -> StoreResult<[u8; 32]> {
     b.try_into()
@@ -269,12 +286,45 @@ impl Store {
         })
     }
 
-    pub fn put_push(&self, token: &[u8], endpoint: &[u8]) -> StoreResult<()> {
+    /// Stores a push subscription under its wake token, replacing any
+    /// earlier subscriptions in `replaced` in the same transaction. (The
+    /// pre-0.7 `push` table, which held one shared all-zero token, is
+    /// left unread.)
+    pub fn put_push(&self, sub: &PushRow, replaced: &[[u8; 32]]) -> StoreResult<()> {
         self.with(|c| {
-            c.execute(
-                "INSERT OR REPLACE INTO push (token, endpoint) VALUES (?1, ?2)",
-                params![token, endpoint],
+            let tx = c.transaction()?;
+            for token in replaced {
+                tx.execute(
+                    "DELETE FROM push_sub WHERE token = ?1",
+                    params![token.as_slice()],
+                )?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO push_sub (token, device, endpoint, keys) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    sub.token.as_slice(),
+                    sub.device.as_slice(),
+                    sub.endpoint,
+                    sub.keys
+                ],
             )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Deletes push subscriptions (gone at the push service, or their
+    /// device capability revoked).
+    pub fn del_push(&self, tokens: &[[u8; 32]]) -> StoreResult<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            for token in tokens {
+                tx.execute(
+                    "DELETE FROM push_sub WHERE token = ?1",
+                    params![token.as_slice()],
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }
@@ -381,12 +431,23 @@ impl Store {
             }
             let mut pushes = Vec::new();
             {
-                let mut stmt = c.prepare("SELECT token, endpoint FROM push")?;
+                let mut stmt = c.prepare("SELECT token, device, endpoint, keys FROM push_sub")?;
                 let rows = stmt.query_map([], |r| {
-                    Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                    ))
                 })?;
                 for row in rows {
-                    pushes.push(row?);
+                    let (token, device, endpoint, keys) = row?;
+                    pushes.push(PushRow {
+                        token: arr32(token)?,
+                        device: arr32(device)?,
+                        endpoint,
+                        keys,
+                    });
                 }
             }
             let mut kt_leaves = Vec::new();

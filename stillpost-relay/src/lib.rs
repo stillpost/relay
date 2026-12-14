@@ -29,6 +29,7 @@
 //! root key, a capability or plaintext.
 
 pub mod locator;
+pub mod push;
 pub mod store;
 
 use std::collections::HashMap;
@@ -117,7 +118,10 @@ pub struct Mailbox {
 /// The relay state. Everything is memory-resident.
 pub struct Relay {
     mailboxes: Mutex<HashMap<[u8; 32], Mailbox>>,
-    pushes: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+    /// Push subscriptions by wake token (https draft, "Push wake-up").
+    pushes: push::Subscriptions,
+    /// Admits `http` and non-public push endpoints (development only).
+    push_insecure: bool,
     /// Single-use onion capability hashes (scope 3): (expiry, used).
     /// onion-forward is not implemented; the registry is.
     hops: Mutex<HashMap<[u8; 32], (u64, bool)>>,
@@ -146,6 +150,14 @@ impl Relay {
     pub fn with_home_key(mut self, seed: &[u8]) -> Result<Self, String> {
         self.home = HomeKey::from_seed(seed)?;
         Ok(self)
+    }
+
+    /// Admits `http` push endpoints and non-public addresses. For local
+    /// development and tests: a deployed home leaves this off, or a
+    /// client could aim its wake-ups at the home's own network.
+    pub fn with_insecure_push(mut self) -> Self {
+        self.push_insecure = true;
+        self
     }
 
     /// Sets the log's merge delay in seconds (locator draft, "Merge
@@ -200,8 +212,8 @@ impl Relay {
         }
         {
             let mut pushes = self.pushes.lock().map_err(|_| "store lock")?;
-            for (token, endpoint) in snap.pushes {
-                pushes.insert(token, endpoint);
+            for row in snap.pushes {
+                pushes.insert(row.token, row);
             }
         }
         self.kt
@@ -234,7 +246,8 @@ impl Default for Relay {
     fn default() -> Self {
         Self {
             mailboxes: Mutex::new(HashMap::new()),
-            pushes: Mutex::new(HashMap::new()),
+            pushes: std::sync::Arc::new(Mutex::new(HashMap::new())),
+            push_insecure: false,
             hops: Mutex::new(HashMap::new()),
             legacy: None,
             home: HomeKey::generate(),
@@ -625,6 +638,27 @@ fn capability_revoke(relay: &Relay, headers: &HeaderMap, value: &Value) -> Resul
             mailbox.deposits.remove(&hash);
         }
     }
+    drop(boxes);
+    // A revoked device capability's push subscriptions go with it, but
+    // only when the revoker holds a live device capability somewhere
+    // (the same authority the deletion above needed).
+    if !tokens.is_empty() {
+        let mut subs = relay
+            .pushes
+            .lock()
+            .map_err(|_| Failure::internal("store lock"))?;
+        let gone: Vec<[u8; 32]> = subs
+            .values()
+            .filter(|s| s.device == hash)
+            .map(|s| s.token)
+            .collect();
+        if !gone.is_empty() {
+            persist(relay, |st| st.del_push(&gone))?;
+            for t in &gone {
+                subs.remove(t);
+            }
+        }
+    }
     Ok(Value::Map(Vec::new()))
 }
 
@@ -689,6 +723,32 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
         envelope: req.envelope,
         acked_by: Vec::new(),
     });
+    // Wake every device subscribed under a capability live on this
+    // mailbox. A duplicate deposit (above) wakes nobody: nothing new
+    // arrived.
+    let live_devices: Vec<[u8; 32]> = mailbox
+        .devices
+        .iter()
+        .filter(|(_, exp)| live(**exp, now))
+        .map(|(h, _)| *h)
+        .collect();
+    drop(boxes);
+    let targets: Vec<([u8; 32], String)> = relay
+        .pushes
+        .lock()
+        .map(|subs| {
+            subs.values()
+                .filter(|s| live_devices.contains(&s.device))
+                .map(|s| (s.token, s.endpoint.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    push::wake(
+        targets,
+        relay.pushes.clone(),
+        relay.store.clone(),
+        relay.push_insecure,
+    );
     Ok(ack_value(&relay.home, seq, &req.mailbox_token, &body))
 }
 
@@ -831,21 +891,67 @@ fn mailbox_delete(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<V
     Ok(Value::Map(Vec::new()))
 }
 
+/// push-subscribe (https draft, "Push wake-up"). The device capability
+/// in the header must be live on at least one mailbox; the home answers
+/// with a fresh random wake token bound to that capability's hash. The
+/// same device subscribing the same endpoint again replaces its earlier
+/// subscription, and a device keeps at most `push::MAX_PER_DEVICE`.
 fn push_subscribe(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
-    let map = as_map(value)?;
-    // push-subscribe-request: {2: endpoint, 3: subscription keys}.
-    let endpoint = as_text(get(map, 2)?)?;
-    let _keys = as_bytes(get(map, 3)?)?;
-    let _cap = capability(headers, ERR_CAPABILITY_MISSING)?;
-    let token = [0u8; 32];
-    persist(relay, |st| st.put_push(&token, endpoint.as_bytes()))?;
-    if let Ok(mut pushes) = relay.pushes.lock() {
-        pushes.insert(token.to_vec(), endpoint.as_bytes().to_vec());
+    let req = pamp::PushSubscribeRequest::from_value(value)
+        .map_err(|e| Failure::invalid(e.to_string()))?;
+    let cap = capability(headers, ERR_CAPABILITY_MISSING)?;
+    if let Some(body_cap) = req.capability {
+        if body_cap != cap {
+            return Err(Failure::invalid("header and body capability differ"));
+        }
     }
-    Ok(Value::Map(vec![(
-        Value::Uint(1),
-        Value::Bytes(token.to_vec()),
-    )]))
+    let device = cap_hash(&cap);
+    let now = now_secs();
+    let bound = relay
+        .mailboxes
+        .lock()
+        .map_err(|_| Failure::internal("store lock"))?
+        .values()
+        .any(|m| m.devices.get(&device).is_some_and(|&exp| live(exp, now)));
+    if !bound {
+        return Err(Failure::invalid("capability does not match this mailbox"));
+    }
+    push::check_endpoint(&req.endpoint, relay.push_insecure).map_err(Failure::invalid)?;
+    let mut token = [0u8; 32];
+    getrandom::fill(&mut token).map_err(|e| Failure::internal(e.to_string()))?;
+    let row = store::PushRow {
+        token,
+        device,
+        endpoint: req.endpoint,
+        keys: req.keys,
+    };
+    let mut subs = relay
+        .pushes
+        .lock()
+        .map_err(|_| Failure::internal("store lock"))?;
+    let mut mine: Vec<&store::PushRow> = subs.values().filter(|s| s.device == device).collect();
+    let mut replaced: Vec<[u8; 32]> = mine
+        .iter()
+        .filter(|s| s.endpoint == row.endpoint)
+        .map(|s| s.token)
+        .collect();
+    mine.retain(|s| s.endpoint != row.endpoint);
+    if mine.len() >= push::MAX_PER_DEVICE {
+        // Over the cap: the lexicographically first tokens go, which is
+        // arbitrary but deterministic (tokens are random).
+        mine.sort_by_key(|s| s.token);
+        let excess = mine.len() + 1 - push::MAX_PER_DEVICE;
+        replaced.extend(mine.iter().take(excess).map(|s| s.token));
+    }
+    persist(relay, |st| st.put_push(&row, &replaced))?;
+    for t in &replaced {
+        subs.remove(t);
+    }
+    subs.insert(token, row);
+    Ok(pamp::PushSubscribeResponse {
+        wake_token: token.to_vec(),
+    }
+    .to_value())
 }
 
 fn fits_class(len: usize, class: u64) -> bool {
@@ -887,13 +993,6 @@ fn as_bytes(value: &Value) -> Result<&[u8], Failure> {
     match value {
         Value::Bytes(b) => Ok(b),
         _ => Err(Failure::invalid("expected bytes")),
-    }
-}
-
-fn as_text(value: &Value) -> Result<&str, Failure> {
-    match value {
-        Value::Text(t) => Ok(t),
-        _ => Err(Failure::invalid("expected text")),
     }
 }
 

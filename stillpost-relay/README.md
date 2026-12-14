@@ -18,8 +18,14 @@ The Stillpost relay. One origin, two protocol lines:
 - mailbox creation and capability registration (`capability-issue`,
   scopes 1, 2 and the single-use hop form), `capability-revoke`;
 - `deposit` with signed, time-bucketed receipts (`pamp/ack/1`), `fetch`,
-  per-device `ack`, `mailbox-delete`, `push-subscribe` (returns a
-  wake-up token; sends no wake-up yet);
+  per-device `ack`, `mailbox-delete`, `push-subscribe`: a random wake
+  token per subscription, bound to the device capability; each new
+  deposit sends a content-free wake-up (an empty RFC 8030 push) to the
+  subscribed devices, gone endpoints (404/410) are dropped, and revoking
+  a device capability drops its subscriptions. Endpoints must be https
+  and resolve to public addresses (`Relay::with_insecure_push` relaxes
+  this for development). Wake-ups are sent without VAPID, and sealed
+  push is not offered (the request has no field to select it);
 - `prekey-count` is reserved and answers `not_found`; `GET
   /pamp/v1/home-custody` answers `not_found` (no threshold custody);
 - `locator-publish`, `locator-resolve` and `locator-get` front an

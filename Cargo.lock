@@ -2518,11 +2518,12 @@ dependencies = [
 
 [[package]]
 name = "stillpost-relay"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "base64",
  "futures-util",
+ "getrandom 0.3.4",
  "hex",
  "http",
  "hyper",
@@ -2537,6 +2538,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "ureq",
+ "url",
  "webpki-roots 1.0.12",
 ]
 
