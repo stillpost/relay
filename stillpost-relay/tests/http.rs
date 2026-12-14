@@ -496,6 +496,7 @@ async fn locator_operations_map_onto_the_error_registry() {
         effective_time: None,
         root_pk: root_pk.to_bytes(),
         token_salt: [0x88; 16],
+        roster_chain: Vec::new(),
     };
     let publish = encode(&Value::Map(vec![(Value::Uint(1), record.to_value())])).unwrap();
     let (status, _, raw) = post(&url, "locator-publish", None, publish).await;
