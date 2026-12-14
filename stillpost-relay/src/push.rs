@@ -119,6 +119,17 @@ impl ureq::Resolver for GlobalOnly {
     }
 }
 
+/// The agent every outbound request of the home uses (push wake-ups,
+/// onion forwards): a short timeout, no redirects, and the public-only
+/// resolver unless `insecure`.
+pub fn outbound_agent(insecure: bool) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new().timeout(WAKE_TIMEOUT).redirects(0);
+    if !insecure {
+        builder = builder.resolver(GlobalOnly);
+    }
+    builder.build()
+}
+
 /// Sends one wake-up to each endpoint, off the request path, and drops
 /// subscriptions the push service reports gone (404 or 410, RFC 8030).
 pub fn wake(
@@ -131,11 +142,7 @@ pub fn wake(
         return;
     }
     std::thread::spawn(move || {
-        let mut builder = ureq::AgentBuilder::new().timeout(WAKE_TIMEOUT).redirects(0);
-        if !insecure {
-            builder = builder.resolver(GlobalOnly);
-        }
-        let agent = builder.build();
+        let agent = outbound_agent(insecure);
         let mut gone = Vec::new();
         for (token, endpoint) in targets {
             let result = agent

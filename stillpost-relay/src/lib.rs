@@ -29,6 +29,7 @@
 //! root key, a capability or plaintext.
 
 pub mod locator;
+pub mod onion;
 pub mod push;
 pub mod store;
 
@@ -122,8 +123,22 @@ pub struct Relay {
     mailboxes: Mutex<HashMap<[u8; 32], Mailbox>>,
     /// Push subscriptions by wake token (https draft, "Push wake-up").
     pushes: push::Subscriptions,
-    /// Admits `http` and non-public push endpoints (development only).
-    push_insecure: bool,
+    /// Admits `http` and non-public addresses for every outbound
+    /// request: push endpoints and onion next hops (development only).
+    insecure_outbound: bool,
+    /// Onion channel keys by unix day (onion draft, "Choosing hops").
+    hop_keys: Mutex<std::collections::BTreeMap<u64, std::sync::Arc<pamp::crypto::KemSecretKey>>>,
+    /// This home's public base URL, for its hop record.
+    public_url: Option<String>,
+    /// Per-source request counts in the current minute, for
+    /// `onion-forward` and hop-form `capability-issue` (onion draft: "a
+    /// hop MUST rate-limit by source address").
+    limiter: Mutex<(u64, HashMap<String, u32>)>,
+    /// Requests per source per minute for those two operations.
+    rate_per_minute: u32,
+    /// A header carrying the client address set by a trusted proxy
+    /// (`Fly-Client-IP` on Fly); without it, the TCP peer address.
+    client_ip_header: Option<String>,
     /// Single-use onion capability hashes (scope 3): (expiry, used).
     /// onion-forward is not implemented; the registry is.
     hops: Mutex<HashMap<[u8; 32], (u64, bool)>>,
@@ -184,7 +199,37 @@ impl Relay {
     /// development and tests: a deployed home leaves this off, or a
     /// client could aim its wake-ups at the home's own network.
     pub fn with_insecure_push(mut self) -> Self {
-        self.push_insecure = true;
+        self.insecure_outbound = true;
+        self
+    }
+
+    /// The same switch under its general name: `http` and non-public
+    /// addresses for push endpoints and onion next hops alike.
+    pub fn with_insecure_outbound(self) -> Self {
+        self.with_insecure_push()
+    }
+
+    /// This home's public base URL, which its signed hop record names
+    /// (onion draft, "Choosing hops"). Without it no hop record is
+    /// served; `onion-forward` works either way.
+    pub fn with_public_url(mut self, url: impl Into<String>) -> Self {
+        self.public_url = Some(url.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    /// Requests per source address per minute for `onion-forward` and
+    /// hop-form `capability-issue` (default 60).
+    pub fn with_rate_limit(mut self, per_minute: u32) -> Self {
+        self.rate_per_minute = per_minute.max(1);
+        self
+    }
+
+    /// Reads the client address from this header, set by a trusted
+    /// proxy in front of the home (`fly-client-ip` on Fly). Never set it
+    /// for a home that is reachable directly: the header is then the
+    /// client's to forge.
+    pub fn with_client_ip_header(mut self, name: impl Into<String>) -> Self {
+        self.client_ip_header = Some(name.into().to_ascii_lowercase());
         self
     }
 
@@ -255,6 +300,14 @@ impl Relay {
                 &snap.kt_index,
             )
             .map_err(|e| format!("store: log: {e:?}"))?;
+        {
+            let mut keys = self.hop_keys.lock().map_err(|_| "store lock")?;
+            for (day, seed) in store.hop_keys().map_err(|e| e.0)? {
+                let key = pamp::crypto::KemSecretKey::from_seed(&seed)
+                    .map_err(|e| format!("store: hop key: {e}"))?;
+                keys.insert(day, std::sync::Arc::new(key));
+            }
+        }
         if let Some(at) = store.last_sweep().map_err(|e| e.0)? {
             *self.last_sweep.lock().map_err(|_| "store lock")? = at;
         }
@@ -356,6 +409,28 @@ impl Relay {
     /// then the retention sweep when a period has passed.
     fn maintain(&self) -> Result<(), Failure> {
         self.apply_statements()?;
+        // Daily channel key rotation, and onion capability hashes past
+        // their expiry dropped (the hop keeps them "until the capability
+        // expires", onion draft, "Peeling").
+        onion::current_key(self).map_err(Failure::internal)?;
+        {
+            let now = now_secs();
+            let mut hops = self
+                .hops
+                .lock()
+                .map_err(|_| Failure::internal("store lock"))?;
+            let expired: Vec<[u8; 32]> = hops
+                .iter()
+                .filter(|(_, (exp, _))| !live(*exp, now))
+                .map(|(h, _)| *h)
+                .collect();
+            if !expired.is_empty() {
+                persist(self, |st| st.del_hops(&expired))?;
+                for h in &expired {
+                    hops.remove(h);
+                }
+            }
+        }
         let now = now_secs();
         let mut last = self
             .last_sweep
@@ -404,6 +479,7 @@ impl Relay {
             .route("/pamp/v1/home-custody", axum_get(home_custody))
             .route("/pamp/v1/canary", axum_get(canary))
             .route("/pamp/v1/disclosures", axum_get(disclosures))
+            .route("/pamp/v1/hop-record", axum_get(hop_record))
             .fallback(legacy)
             .with_state(relay)
     }
@@ -414,7 +490,12 @@ impl Default for Relay {
         Self {
             mailboxes: Mutex::new(HashMap::new()),
             pushes: std::sync::Arc::new(Mutex::new(HashMap::new())),
-            push_insecure: false,
+            insecure_outbound: false,
+            hop_keys: Mutex::new(std::collections::BTreeMap::new()),
+            public_url: None,
+            limiter: Mutex::new((0, HashMap::new())),
+            rate_per_minute: 60,
+            client_ip_header: None,
             hops: Mutex::new(HashMap::new()),
             legacy: None,
             home: HomeKey::generate(),
@@ -480,17 +561,28 @@ const ERR_TOO_LARGE: u64 = 3;
 const ERR_SIZE_MISMATCH: u64 = 4;
 const ERR_PROOF_INVALID: u64 = 7;
 const ERR_VERSION_STALE: u64 = 8;
+const ERR_RATE_LIMITED: u64 = 6;
 const ERR_NOT_FOUND: u64 = 9;
 const ERR_INTERNAL: u64 = 10;
 const ERR_UNSUPPORTED_MEDIA_TYPE: u64 = 12;
 
 fn problem(f: Failure) -> Response {
+    let limited = f.status == StatusCode::TOO_MANY_REQUESTS;
     let body = RelayError {
         code: f.code,
         title: f.title.to_string(),
         detail: f.detail,
     };
-    cbor_response(f.status, body.to_value())
+    let mut response = cbor_response(f.status, body.to_value());
+    if limited {
+        // https draft, "Errors": a 429 carries Retry-After; the window
+        // resets on the next minute.
+        let wait = 60 - now_secs() % 60;
+        if let Ok(v) = axum::http::HeaderValue::from_str(&wait.to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+    }
+    response
 }
 
 fn cbor_response(status: StatusCode, value: Value) -> Response {
@@ -509,12 +601,105 @@ fn cbor_response(status: StatusCode, value: Value) -> Response {
 async fn handle(
     State(relay): State<std::sync::Arc<Relay>>,
     axum::extract::Path(op): axum::extract::Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: axum::extract::Request,
 ) -> Response {
-    match dispatch(&relay, &op, &headers, &body) {
+    let (parts, body) = request.into_parts();
+    let headers = parts.headers;
+    let source = source_of(&relay, &headers, &parts.extensions);
+    let body = match axum::body::to_bytes(body, MAX_FRAME + 1).await {
+        Ok(b) => b,
+        Err(_) => return problem(Failure::too_large()),
+    };
+    if op == "onion-forward" {
+        return onion_forward(relay, &source, &headers, body).await;
+    }
+    match dispatch(&relay, &op, &headers, &body, &source) {
         Ok(value) => cbor_response(StatusCode::OK, value),
         Err(f) => problem(f),
+    }
+}
+
+/// The address a request came from: the trusted proxy header when one
+/// is configured, else the TCP peer, else one shared bucket.
+fn source_of(relay: &Relay, headers: &HeaderMap, ext: &axum::http::Extensions) -> String {
+    if let Some(name) = &relay.client_ip_header {
+        if let Some(v) = headers.get(name.as_str()).and_then(|v| v.to_str().ok()) {
+            return v.trim().to_string();
+        }
+    }
+    ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip().to_string())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// Counts one request from `source`; refuses past the per-minute limit
+/// with `rate_limited` (relay error 6, HTTP 429 with Retry-After).
+fn rate_check(relay: &Relay, source: &str) -> Result<(), Failure> {
+    let minute = now_secs() / 60;
+    let mut lim = relay
+        .limiter
+        .lock()
+        .map_err(|_| Failure::internal("limiter lock"))?;
+    if lim.0 != minute {
+        *lim = (minute, HashMap::new());
+    }
+    let n = lim.1.entry(source.to_string()).or_insert(0);
+    *n += 1;
+    if *n > relay.rate_per_minute {
+        return Err(Failure::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ERR_RATE_LIMITED,
+            "rate_limited",
+            "too many requests from this address",
+        ));
+    }
+    Ok(())
+}
+
+/// onion-forward (onion draft, "Peeling"; relay operation 12): the
+/// answer is an empty map, given before the layer is peeled, whatever
+/// the layer holds. Only the media type, the size and the rate limit
+/// are refused up front: none of them depends on the layer's content.
+async fn onion_forward(
+    relay: std::sync::Arc<Relay>,
+    source: &str,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_cbor(headers) {
+        return problem(Failure::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ERR_UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "Content-Type must be application/cbor",
+        ));
+    }
+    if body.len() > MAX_FRAME {
+        return problem(Failure::too_large());
+    }
+    if let Err(f) = rate_check(&relay, source) {
+        return problem(f);
+    }
+    tokio::task::spawn_blocking(move || onion::process(&relay, &body));
+    cbor_response(StatusCode::OK, Value::Map(Vec::new()))
+}
+
+/// The signed hop record (onion draft, "Choosing hops"; path pinned for
+/// -01 in the onion module).
+async fn hop_record(State(relay): State<std::sync::Arc<Relay>>) -> Response {
+    let rec = tokio::task::spawn_blocking(move || onion::hop_record(&relay)).await;
+    match rec {
+        Ok(Ok(Some(bytes))) => {
+            ([(header::CONTENT_TYPE, "application/cbor")], bytes).into_response()
+        }
+        Ok(Ok(None)) => problem(Failure::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            "not_found",
+            "this home has no public URL and forwards no onions by record",
+        )),
+        Ok(Err(e)) => problem(Failure::internal(e)),
+        Err(e) => problem(Failure::internal(e.to_string())),
     }
 }
 
@@ -576,7 +761,13 @@ async fn home_custody() -> Response {
     ))
 }
 
-fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result<Value, Failure> {
+fn dispatch(
+    relay: &Relay,
+    op: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+    source: &str,
+) -> Result<Value, Failure> {
     if body.len() > MAX_FRAME {
         return Err(Failure::too_large());
     }
@@ -593,7 +784,7 @@ fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result
         "deposit" => deposit(relay, headers, &value),
         "fetch" => fetch(relay, headers, &value),
         "ack" => ack(relay, headers, &value),
-        "capability-issue" => capability_issue(relay, headers, &value),
+        "capability-issue" => capability_issue(relay, headers, &value, source),
         "capability-revoke" => capability_revoke(relay, headers, &value),
         "mailbox-delete" => mailbox_delete(relay, headers, &value),
         "prekey-count" => Err(Failure::new(
@@ -755,7 +946,12 @@ fn live(expiry: u64, now: u64) -> bool {
 /// wins, so a recipient creates each mailbox before announcing its
 /// epoch, and the intro mailbox is created before the locator that
 /// names it is published.
-fn capability_issue(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
+fn capability_issue(
+    relay: &Relay,
+    headers: &HeaderMap,
+    value: &Value,
+    source: &str,
+) -> Result<Value, Failure> {
     let map = as_map(value)?;
     let scope = as_uint(get(map, 3)?)?;
     let expiry = as_uint(get(map, 4)?)?;
@@ -802,6 +998,9 @@ fn capability_issue(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result
             if map.iter().any(|(k, _)| *k == Value::Uint(2)) {
                 return Err(Failure::invalid("the hop form carries no mailbox token"));
             }
+            // "The hop stores the hash with an expiry, rate-limited by
+            // source address" (onion draft, "Capabilities and spam").
+            rate_check(relay, source)?;
             let mut hops = relay
                 .hops
                 .lock()
@@ -955,7 +1154,7 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
         targets,
         relay.pushes.clone(),
         relay.store.clone(),
-        relay.push_insecure,
+        relay.insecure_outbound,
     );
     Ok(ack_value(&relay.home, seq, &req.mailbox_token, &body))
 }
@@ -1124,7 +1323,7 @@ fn push_subscribe(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<V
     if !bound {
         return Err(Failure::invalid("capability does not match this mailbox"));
     }
-    push::check_endpoint(&req.endpoint, relay.push_insecure).map_err(Failure::invalid)?;
+    push::check_endpoint(&req.endpoint, relay.insecure_outbound).map_err(Failure::invalid)?;
     let mut token = [0u8; 32];
     getrandom::fill(&mut token).map_err(|e| Failure::internal(e.to_string()))?;
     let row = store::PushRow {
@@ -1608,6 +1807,7 @@ mod tests {
             "capability-issue",
             &hdr(dev),
             &issue(2, cap_hash(&dev)),
+            "test",
         )
         .unwrap();
         dispatch(
@@ -1615,6 +1815,7 @@ mod tests {
             "capability-issue",
             &hdr(dev),
             &issue(1, cap_hash(&snd)),
+            "test",
         )
         .unwrap();
         let dep = DepositRequest {
@@ -1628,13 +1829,13 @@ mod tests {
             },
         };
         let dep = encode(&dep.to_value()).unwrap();
-        dispatch(&relay, "deposit", &hdr(snd), &dep).unwrap();
+        dispatch(&relay, "deposit", &hdr(snd), &dep, "test").unwrap();
         let fetch = encode(&Value::Map(vec![
             (Value::Uint(1), Value::Bytes(token.to_vec())),
             (Value::Uint(3), Value::Uint(0)),
         ]))
         .unwrap();
-        let page = dispatch(&relay, "fetch", &hdr(dev), &fetch).unwrap();
+        let page = dispatch(&relay, "fetch", &hdr(dev), &fetch, "test").unwrap();
         let entries = match &page {
             Value::Map(m) => m
                 .iter()
@@ -1652,8 +1853,8 @@ mod tests {
             (Value::Uint(3), Value::Uint(1)),
         ]))
         .unwrap();
-        dispatch(&relay, "ack", &hdr(dev), &ackbody).unwrap();
-        let page = dispatch(&relay, "fetch", &hdr(dev), &fetch).unwrap();
+        dispatch(&relay, "ack", &hdr(dev), &ackbody, "test").unwrap();
+        let page = dispatch(&relay, "fetch", &hdr(dev), &fetch, "test").unwrap();
         let entries = match &page {
             Value::Map(m) => m
                 .iter()

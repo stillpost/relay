@@ -105,6 +105,10 @@ CREATE TABLE IF NOT EXISTS statement (
   kind INTEGER NOT NULL,
   signed BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS hop_key (
+  day INTEGER PRIMARY KEY,
+  seed BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value INTEGER NOT NULL
@@ -344,6 +348,48 @@ impl Store {
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sweep', ?1)",
                 params![now as i64],
             )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Stores the onion channel key seed for a day and deletes seeds
+    /// older than `keep_from` (onion draft, "Choosing hops": rotate
+    /// daily, keep the previous key one more day).
+    pub fn put_hop_key(&self, day: u64, seed: &[u8], keep_from: u64) -> StoreResult<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO hop_key (day, seed) VALUES (?1, ?2)",
+                params![day as i64, seed],
+            )?;
+            tx.execute(
+                "DELETE FROM hop_key WHERE day < ?1",
+                params![keep_from as i64],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Every stored channel key seed, `(day, seed)`.
+    pub fn hop_keys(&self) -> StoreResult<Vec<(u64, Vec<u8>)>> {
+        self.with(|c| {
+            let mut stmt = c.prepare("SELECT day, seed FROM hop_key ORDER BY day")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?))
+            })?;
+            rows.collect::<Result<_, _>>().map_err(Into::into)
+        })
+    }
+
+    /// Deletes onion capability hashes past their expiry.
+    pub fn del_hops(&self, hashes: &[[u8; 32]]) -> StoreResult<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            for h in hashes {
+                tx.execute("DELETE FROM hop WHERE hash = ?1", params![h.as_slice()])?;
+            }
             tx.commit()?;
             Ok(())
         })

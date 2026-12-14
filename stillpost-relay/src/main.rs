@@ -97,6 +97,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         relay = relay.with_retention(days * 24 * 3600);
         println!("  retention: {days} to {} days", days * 2);
     }
+    if let Ok(url) = std::env::var("PAMP_PUBLIC_URL") {
+        println!("  hop record: {url}");
+        relay = relay.with_public_url(url);
+    }
+    if let Ok(name) = std::env::var("PAMP_CLIENT_IP_HEADER") {
+        println!("  client address from header: {name}");
+        relay = relay.with_client_ip_header(name);
+    }
     if let Ok(upstream) = std::env::var("STILLPOST_LEGACY_UPSTREAM") {
         println!("  legacy SPT relay: {upstream}");
         relay = relay.with_legacy(upstream);
@@ -105,9 +113,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("Stillpost relay on http://{addr}");
     println!("  POST /pamp/v1/{{deposit,fetch,ack,prekey-count,mailbox-delete}}");
-    axum::serve(listener, relay.router())
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    axum::serve(
+        listener,
+        relay
+            .router()
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
     Ok(())
 }
 

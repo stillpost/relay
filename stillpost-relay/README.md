@@ -50,7 +50,21 @@ The Stillpost relay. One origin, two protocol lines:
   sweep each period deletes what the previous sweep marked, so an
   envelope lives one to two periods (`PAMP_RETENTION_DAYS`, default 7)
   and the home keeps one bit per envelope, no timestamps;
-- `onion-forward` (op 12) is not implemented.
+- `onion-forward` (op 12): the home is an onion hop. It answers 200
+  before peeling and peels in the background, so a layer that fails
+  (does not open, a used or unknown capability) is dropped with the
+  same answer as one that succeeds. The next layer goes to the next
+  hop with fresh fill, at the size it arrived; the final layer's
+  deposit goes to the recipient home with its capability moved to the
+  Authorization header. Onion capabilities are single-use (hop-form
+  `capability-issue`, scope 3) and dropped at expiry. Channel keys are
+  random, rotated daily with the previous day's kept, and announced in
+  a hop record signed by the home key at `GET /pamp/v1/hop-record`
+  (needs `PAMP_PUBLIC_URL`). Forwards and hop-form issues are
+  rate-limited per source address (60 a minute; 429 with
+  Retry-After). Next hops must be https and public, as push endpoints
+  are. The wire choices the onion draft leaves open are listed in
+  `src/onion.rs`.
 
 PAMP state, the log included, is served from memory. With `PAMP_STORE`
 every mutation is written to SQLite first and the whole state loads back
@@ -62,6 +76,8 @@ memory only.
 | Variable | Meaning |
 |---|---|
 | `PAMP_STORE` | path of the SQLite file that makes PAMP state durable; without it state is memory only |
+| `PAMP_PUBLIC_URL` | this home's public base URL, named in its signed hop record |
+| `PAMP_CLIENT_IP_HEADER` | header a trusted proxy sets to the client address (`fly-client-ip` on Fly); unset, the TCP peer is used. Never set it on a directly reachable home |
 | `PAMP_RETENTION_DAYS` | retention period for unacknowledged envelopes (default 7; they live 7 to 14 days) |
 | `PAMP_HOME_KEY` | 153-byte hex seed of the home signing key; without it the key is ephemeral and every restart breaks clients' pins |
 | `STILLPOST_LEGACY_UPSTREAM` | URL of the legacy relay (`http`, `https`, `ws`, `wss`); without it only `/pamp/v1/*` answers |

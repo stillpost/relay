@@ -13,7 +13,11 @@ set -u
 legacy=$!
 
 # PAMP state lives beside the legacy relay's on the /data volume.
+# Fly's proxy sets Fly-Client-IP on every request; the rate limits key
+# on it, since the TCP peer is always the proxy.
 PAMP_STORE=/data/pamp.db \
+PAMP_PUBLIC_URL=https://stillpost.dev \
+PAMP_CLIENT_IP_HEADER=fly-client-ip \
 STILLPOST_LEGACY_UPSTREAM=http://127.0.0.1:8444 \
   /stillpost-relay 0.0.0.0:8443 &
 front=$!
