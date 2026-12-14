@@ -1,4 +1,5 @@
-# Stillpost relay on Fly.io (https://stillpost.dev).
+# Stillpost relay on Fly.io (https://stillpost.dev): stillpost-relay (PAMP)
+# in front of the legacy Go relay (SPT/1, SPT/1.1), one machine; see deploy/.
 # TLS is terminated by Fly's proxy, so the relay runs plain HTTP behind it.
 # Calls: STUN on UDP 3478 and 20 relayed-media ports; Fly delivers UDP only to
 # sockets bound to fly-global-services, on ports it publishes.

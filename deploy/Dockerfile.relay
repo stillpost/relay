@@ -1,9 +1,13 @@
-# Stillpost relay. Pure Go (no cgo), so the final image is a static binary.
-# The landing site renders at build time from the pinned protocol submodule
-# (scripts/build-landing.sh) and is embedded — no rendered output is ever
-# committed to the repository. The ssg renderer is the checksum-pinned
-# release binary.
-FROM golang:1.27 AS build
+# Stillpost relay: one machine, two processes (deploy/relay-entrypoint.sh).
+# The Go relay serves SPT/1 and SPT/1.1, TURN and the landing site on
+# loopback; stillpost-relay (Rust) takes the public port, serves PAMP at
+# /pamp/v1/* and forwards everything else to the Go relay.
+#
+# The landing site renders at build time from the pinned protocol
+# submodule (scripts/build-landing.sh) and is embedded — no rendered
+# output is ever committed to the repository. The ssg renderer is the
+# checksum-pinned release binary.
+FROM golang:1.27 AS go
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -15,14 +19,31 @@ RUN curl -fsSL -o /usr/local/bin/ssg \
 RUN scripts/build-landing.sh
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/stillpost-server ./cmd/stillpost-server
 
-FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=build /out/stillpost-server /stillpost-server
+FROM rust:1-bookworm AS rust
+RUN apt-get update && apt-get install -y --no-install-recommends cmake clang \
+    && rm -rf /var/lib/apt/lists/*
+ENV CMAKE_POLICY_VERSION_MINIMUM=3.5
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY stillpost-relay ./stillpost-relay
+RUN cargo build --release --locked -p stillpost-relay \
+    && cp target/release/stillpost-relay /out-stillpost-relay
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=go /out/stillpost-server /stillpost-server
+COPY --from=rust /out-stillpost-relay /stillpost-relay
+COPY deploy/relay-entrypoint.sh /relay-entrypoint.sh
 COPY LICENSE /LICENSE
+COPY stillpost-relay/LICENSE /LICENSE.stillpost-relay
+# The same unprivileged uid as the earlier distroless image, so the
+# /data volume keeps its ownership.
+USER 65532:65532
 VOLUME /data
-EXPOSE 8443/tcp 8443/udp
-# SPT/1.1 §2: DEVICE_REVOCATION is fully deployed on this relay
-# (op 22, status 28, tombstones, last-resort gating), so it is advertised.
+EXPOSE 8443/tcp
 # SPT/1.1 §2: DEVICE_REVOCATION (2) and ACCOUNT_SYNC (1) are fully
 # deployed on this relay, and §9 PRIMARY_RELAY (3) — the relay.primary
-# profile key is accepted as-if-core — so all three are advertised.
-ENTRYPOINT ["/stillpost-server", "-data", "/data", "-addr", ":8443", "-capabilities", "1,2,3"]
+# profile key is accepted as-if-core — so all three are advertised (the
+# entrypoint passes -capabilities 1,2,3 to the Go relay).
+ENTRYPOINT ["/relay-entrypoint.sh"]
