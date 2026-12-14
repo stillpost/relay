@@ -1,6 +1,6 @@
 [package]
 name = "pamp-relay"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MPL-2.0"
@@ -9,7 +9,7 @@ repository = "https://github.com/stillpost/pamp-relay"
 readme = "README.md"
 
 [dependencies]
-pamp = "0.4.3"
+pamp = "1.0.0-draft00"
 axum = "0.8"
 sha2 = "0.11"
 hex = "0.4"
@@ -24,7 +24,6 @@ rustls-pemfile = "2"
 webpki-roots = "1"
 
 [dev-dependencies]
-stillpost-client = "0.5.3"
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
 http = "1"

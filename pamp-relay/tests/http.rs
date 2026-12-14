@@ -1,11 +1,104 @@
-//! End-to-end: two clients exchange a message through the relay over
-//! the real `HttpTransport`.
+//! End-to-end over the real HTTP binding: create a mailbox, issue a
+//! deposit capability, deposit, fetch, ack, and check the binding's
+//! rules — the reserved operation answers `not_found`, the frame
+//! ceiling holds, hop hashes register without a device capability, and
+//! no response carries an X-Pamp header.
 
-use stillpost_client::transport::Transport;
-use stillpost_client::{Client, Config, HttpTransport};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use pamp::cbor::{Value, decode, encode};
+use pamp::{DepositRequest, Envelope};
+use sha2::{Digest, Sha512};
+
+fn cap_hash(cap: &[u8; 32]) -> [u8; 32] {
+    let d = Sha512::digest(cap);
+    let mut h = [0u8; 32];
+    h.copy_from_slice(&d[..32]);
+    h
+}
+
+fn issue_body(scope: u64, hash: [u8; 32], token: Option<[u8; 32]>) -> Vec<u8> {
+    let mut m = Vec::new();
+    if let Some(token) = token {
+        m.push((Value::Uint(2), Value::Bytes(token.to_vec())));
+    }
+    m.push((Value::Uint(3), Value::Uint(scope)));
+    m.push((Value::Uint(4), Value::Uint(0)));
+    m.push((Value::Uint(5), Value::Bytes(hash.to_vec())));
+    encode(&Value::Map(m)).unwrap()
+}
+
+fn deposit_body(token: [u8; 32], body: Vec<u8>) -> Vec<u8> {
+    let req = DepositRequest {
+        mailbox_token: token,
+        capability: None,
+        envelope: Envelope {
+            mailbox_token: token,
+            size_class: 0,
+            time_class: 0,
+            body,
+        },
+    };
+    encode(&req.to_value()).unwrap()
+}
+
+async fn post(
+    url: &str,
+    op: &str,
+    auth: Option<[u8; 32]>,
+    body: Vec<u8>,
+) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let url = url.to_string();
+    let op = op.to_string();
+    tokio::task::spawn_blocking(move || {
+        let mut call =
+            ureq::post(&format!("{url}/pamp/v1/{op}")).set("Content-Type", "application/cbor");
+        if let Some(cap) = &auth {
+            call = call.set("Authorization", &format!("PAMP {}", URL_SAFE_NO_PAD.encode(cap)));
+        }
+        let response = match call.send_bytes(&body) {
+            Ok(response) => response,
+            Err(ureq::Error::Status(_, response)) => response,
+            Err(e) => panic!("request failed: {e}"),
+        };
+        let status = response.status();
+        let headers = response
+            .headers_names()
+            .into_iter()
+            .filter_map(|name| {
+                response
+                    .header(&name)
+                    .map(|value| (name, value.to_string()))
+            })
+            .collect();
+        let mut raw = Vec::new();
+        response
+            .into_reader()
+            .read_to_end(&mut raw)
+            .expect("body reads");
+        (status, headers, raw)
+    })
+    .await
+    .unwrap()
+}
+
+fn map_field(value: &Value, label: u64) -> Value {
+    match value {
+        Value::Map(pairs) => pairs
+            .iter()
+            .find(|(k, _)| *k == Value::Uint(label))
+            .map(|(_, v)| v.clone())
+            .expect("field present"),
+        _ => panic!("not a map"),
+    }
+}
+
+async fn empty_map() -> Vec<u8> {
+    encode(&Value::Map(Vec::new())).unwrap()
+}
 
 #[tokio::test(flavor = "multi_thread")]
-async fn message_over_http() {
+async fn the_relay_contract_over_http() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -14,34 +107,129 @@ async fn message_over_http() {
             .unwrap();
     });
     let url = format!("http://{addr}");
-    let base = std::env::temp_dir().join(format!("pamp-relay-http-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
 
-    let (mut alice, _phrase_a) =
-        Client::setup(Config::new(&url, base.join("alice"), "alice")).unwrap();
-    let (mut bob, _phrase_b) = Client::setup(Config::new(&url, base.join("bob"), "bob")).unwrap();
-    let alice_id = alice.account_id().unwrap();
-    let bob_id = bob.account_id().unwrap();
-    let intro = [7u8; 64];
-    let psk = [0u8; 32];
-    alice.open_session(&bob_id, &intro, &psk).unwrap();
-    bob.open_session(&alice_id, &intro, &psk).unwrap();
+    let token = [7u8; 32];
+    let device = [1u8; 32];
+    let sender = [2u8; 32];
 
-    let transport = HttpTransport::new(&url);
-    let cap = [3u8; 32];
-    let ack = alice
-        .send_text(&bob_id, "hello over http", &transport, &cap)
-        .unwrap();
-    assert_eq!(ack.seq, 1);
-    let got = bob.receive_from(&alice_id, &transport, &cap).unwrap();
-    assert_eq!(got, vec!["hello over http".to_string()]);
+    // Create the mailbox: scope 2 under the device capability.
+    let (code, headers, _) = post(
+        &url,
+        "capability-issue",
+        Some(device),
+        issue_body(2, cap_hash(&device), Some(token)),
+    )
+    .await;
+    assert_eq!(code, 200, "mailbox creation succeeds");
     assert!(
-        bob.receive_from(&alice_id, &transport, &cap)
-            .unwrap()
-            .is_empty()
+        headers
+            .iter()
+            .all(|(name, _)| !name.to_ascii_lowercase().starts_with("x-pamp-")),
+        "the binding carries no X-Pamp headers"
     );
 
-    let _ = std::fs::remove_dir_all(base);
+    // Issue the sender's deposit capability: scope 1.
+    let (code, _, _) = post(
+        &url,
+        "capability-issue",
+        Some(device),
+        issue_body(1, cap_hash(&sender), Some(token)),
+    )
+    .await;
+    assert_eq!(code, 200);
+
+    // A deposit with an unregistered capability is refused, and the
+    // error is the plain relay error map.
+    let (code, _, raw) = post(
+        &url,
+        "deposit",
+        Some([9u8; 32]),
+        deposit_body(token, vec![1u8; 40]),
+    )
+    .await;
+    assert_eq!(code, 400);
+    let error = decode(&raw).expect("error is CBOR");
+    match map_field(&error, 2) {
+        Value::Text(title) => assert_eq!(title, "capability_invalid"),
+        _ => panic!("title is text"),
+    }
+
+    // Deposit: sequence 1, a signature, and the time bucket.
+    let body = vec![5u8; 100];
+    let (code, _, raw) = post(&url, "deposit", Some(sender), deposit_body(token, body.clone())).await;
+    assert_eq!(code, 200);
+    let ack = decode(&raw).expect("ack is CBOR");
+    assert_eq!(map_field(&ack, 1), Value::Uint(1));
+    match map_field(&ack, 2) {
+        Value::Bytes(sig) => assert!(!sig.is_empty(), "the signature is present"),
+        _ => panic!("sig is bytes"),
+    }
+    match map_field(&ack, 3) {
+        Value::Uint(bucket) => assert!(bucket > 0, "the time bucket returns"),
+        _ => panic!("time bucket is a uint"),
+    }
+
+    // A byte-identical re-deposit keeps the sequence.
+    let (code, _, raw) = post(&url, "deposit", Some(sender), deposit_body(token, body.clone())).await;
+    assert_eq!(code, 200);
+    let again = decode(&raw).unwrap();
+    assert_eq!(map_field(&again, 1), Value::Uint(1), "dedupe keeps seq 1");
+
+    // Fetch with the device capability: one entry, cursor 1.
+    let fetch = encode(&Value::Map(vec![
+        (Value::Uint(1), Value::Bytes(token.to_vec())),
+        (Value::Uint(3), Value::Uint(0)),
+    ]))
+    .unwrap();
+    let (code, _, raw) = post(&url, "fetch", Some(device), fetch.clone()).await;
+    assert_eq!(code, 200);
+    let page = decode(&raw).unwrap();
+    match map_field(&page, 1) {
+        Value::Array(entries) => assert_eq!(entries.len(), 1),
+        _ => panic!("entries is an array"),
+    }
+    assert_eq!(map_field(&page, 2), Value::Uint(1), "cursor follows");
+
+    // Fetching with the deposit capability is refused: fetching needs
+    // a device capability.
+    let (code, _, _) = post(&url, "fetch", Some(sender), fetch.clone()).await;
+    assert_eq!(code, 400);
+
+    // Ack with the device capability: the entry is deleted once every
+    // bound device has acknowledged it.
+    let ackreq = encode(&Value::Map(vec![
+        (Value::Uint(1), Value::Bytes(token.to_vec())),
+        (Value::Uint(3), Value::Uint(1)),
+    ]))
+    .unwrap();
+    let (code, _, _) = post(&url, "ack", Some(device), ackreq).await;
+    assert_eq!(code, 200);
+    let (code, _, raw) = post(&url, "fetch", Some(device), fetch.clone()).await;
+    assert_eq!(code, 200);
+    let page = decode(&raw).unwrap();
+    match map_field(&page, 1) {
+        Value::Array(entries) => assert_eq!(entries.len(), 0, "acked entry is deleted"),
+        _ => panic!("entries is an array"),
+    }
+
+    // The reserved operation answers not_found.
+    let (code, _, _) = post(&url, "prekey-count", Some(device), empty_map().await).await;
+    assert_eq!(code, 404, "prekey-count is reserved");
+
+    // The frame ceiling: a body past 1052672 bytes is refused.
+    let big = vec![0u8; 1_052_673];
+    let (code, _, _) = post(&url, "deposit", Some(sender), deposit_body(token, big)).await;
+    assert_eq!(code, 413, "the frame ceiling holds");
+
+    // The hop form registers without a device capability or a token.
+    let (code, _, _) = post(
+        &url,
+        "capability-issue",
+        None,
+        issue_body(3, cap_hash(&[8u8; 32]), None),
+    )
+    .await;
+    assert_eq!(code, 200, "hop hashes register");
 }
 
 #[tokio::test(flavor = "multi_thread")]

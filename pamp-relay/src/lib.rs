@@ -1,8 +1,13 @@
 //! Reference relay for the Private Asynchronous Messaging Protocol.
 //!
-//! This slice implements the HTTPS binding of the relay draft: deposit,
-//! fetch, ack, prekey-count and mailbox-delete over deterministic CBOR.
-//! Locator operations answer `not_found` until key transparency lands.
+//! This slice implements the HTTPS binding of the relay draft: mailbox
+//! creation and capability registration (capability-issue, scopes 1, 2
+//! and the single-use hop form), deposit with signed time-bucketed
+//! acknowledgements, fetch, per-device ack, mailbox-delete and
+//! push-subscribe over deterministic CBOR. `prekey-count` is reserved
+//! and answers `not_found`; locator operations answer `not_found`
+//! until key transparency lands; `onion-forward` (op 12) is not
+//! implemented yet, though its single-use hop hashes can be registered.
 //!
 //! Everything outside `/pamp` is forwarded to the legacy SPT/1 and SPT/1.1
 //! relay at `--legacy-upstream`, including `/v1/control`, `/v1/stream` and
@@ -15,8 +20,9 @@
 //! upstream may be `http://`, `ws://`, `https://` or `wss://`; a private CA
 //! for a development relay goes in `PAMP_LEGACY_CA` (PEM file).
 //!
-//! The store is in memory. The relay holds mailbox tokens, envelope sizes
-//! and times. It never holds an account, a root key or plaintext.
+//! The store is in memory. The home holds capability hashes, mailbox
+//! tokens, envelope sizes and times. It never holds an account, a
+//! root key, a capability or plaintext.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -31,11 +37,13 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use pamp::cbor::{Value, decode, encode};
 use pamp::crypto::{RootPublicKey, RootSecretKey, root_keygen, root_sign};
-use pamp::{DepositRequest, Envelope, FetchRequest, RelayError};
+use pamp::{DepositAck, DepositRequest, Envelope, FetchRequest, RelayError};
 use sha2::{Digest, Sha512};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const EDITION: &str = "0";
+/// The binding's frame ceiling: a 1 MiB envelope plus 4 KiB (https
+/// draft, the capabilities block).
+const MAX_FRAME: usize = 1_052_672;
 const FETCH_CAP: usize = 100;
 
 /// The home's signing key. The relay signs every deposit acknowledgement
@@ -79,23 +87,33 @@ impl HomeKey {
 pub struct Entry {
     pub seq: u64,
     pub envelope: Envelope,
-    pub capability: [u8; 32],
+    /// Hashes of the device capabilities that have acknowledged it
+    /// (relay draft, "ack": the envelope is deleted once every bound
+    /// device capability has acknowledged).
+    pub acked_by: Vec<[u8; 32]>,
 }
 
-/// One mailbox.
+/// One mailbox. The home stores capability HASHES, never capabilities:
+/// "the home stores only that hash, bound to the mailbox token, the
+/// scope and the expiry" (relay draft, "capability-issue").
 #[derive(Default)]
 pub struct Mailbox {
     pub next_seq: u64,
     pub entries: Vec<Entry>,
-    /// The capability that opened this mailbox. Later operations must show
-    /// the same one.
-    pub capability: Option<[u8; 32]>,
+    /// Device capability hashes bound to this mailbox (scope 2), with
+    /// expiry in unix seconds (0 = none).
+    pub devices: HashMap<[u8; 32], u64>,
+    /// Deposit capability hashes valid for this mailbox (scope 1).
+    pub deposits: HashMap<[u8; 32], u64>,
 }
 
 /// The relay state. Everything is memory-resident.
 pub struct Relay {
     mailboxes: Mutex<HashMap<[u8; 32], Mailbox>>,
     pushes: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+    /// Single-use onion capability hashes (scope 3): (expiry, used).
+    /// onion-forward is not implemented; the registry is.
+    hops: Mutex<HashMap<[u8; 32], (u64, bool)>>,
     /// Base URL of the legacy SPT relay. `None` disables the fallback.
     legacy: Option<String>,
     home: HomeKey,
@@ -125,6 +143,7 @@ impl Relay {
         Router::new()
             .route("/pamp/v1/{op}", post(handle))
             .route("/pamp/v1/home-key", axum_get(home_key))
+            .route("/pamp/v1/home-custody", axum_get(home_custody))
             .fallback(legacy)
             .with_state(std::sync::Arc::new(self))
     }
@@ -135,6 +154,7 @@ impl Default for Relay {
         Self {
             mailboxes: Mutex::new(HashMap::new()),
             pushes: Mutex::new(HashMap::new()),
+            hops: Mutex::new(HashMap::new()),
             legacy: None,
             home: HomeKey::generate(),
         }
@@ -168,6 +188,15 @@ impl Failure {
         )
     }
 
+    fn too_large() -> Self {
+        Failure::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ERR_TOO_LARGE,
+            "too_large",
+            "frame exceeds the binding ceiling of 1052672 bytes",
+        )
+    }
+
     fn internal(detail: impl Into<String>) -> Self {
         Failure::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -180,6 +209,7 @@ impl Failure {
 
 const ERR_CAPABILITY_MISSING: u64 = 1;
 const ERR_CAPABILITY_INVALID: u64 = 2;
+const ERR_TOO_LARGE: u64 = 3;
 const ERR_SIZE_MISMATCH: u64 = 4;
 const ERR_NOT_FOUND: u64 = 9;
 const ERR_INTERNAL: u64 = 10;
@@ -195,7 +225,7 @@ fn problem(f: Failure) -> Response {
 
 fn cbor_response(status: StatusCode, value: Value) -> Response {
     let body = encode(&value).unwrap_or_default();
-    let mut response = (
+    (
         status,
         [
             (header::CONTENT_TYPE, "application/cbor"),
@@ -203,12 +233,7 @@ fn cbor_response(status: StatusCode, value: Value) -> Response {
         ],
         body,
     )
-        .into_response();
-    response.headers_mut().insert(
-        axum::http::HeaderName::from_static("x-pamp-server-edition"),
-        header::HeaderValue::from_static(EDITION),
-    );
-    response
+        .into_response()
 }
 
 async fn handle(
@@ -233,7 +258,22 @@ async fn home_key(State(relay): State<std::sync::Arc<Relay>>) -> Response {
         .into_response()
 }
 
+/// A home under threshold custody serves its declaration here; this
+/// reference home is not under custody, so it answers `not_found`
+/// (threshold draft, "Home custody"; relay draft, "deposit").
+async fn home_custody() -> Response {
+    problem(Failure::new(
+        StatusCode::NOT_FOUND,
+        ERR_NOT_FOUND,
+        "not_found",
+        "this home is not under threshold custody",
+    ))
+}
+
 fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result<Value, Failure> {
+    if body.len() > MAX_FRAME {
+        return Err(Failure::too_large());
+    }
     if !is_cbor(headers) {
         return Err(Failure::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -247,11 +287,15 @@ fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result
         "deposit" => deposit(relay, headers, &value),
         "fetch" => fetch(relay, headers, &value),
         "ack" => ack(relay, headers, &value),
-        "prekey-count" => {
-            let _cap = capability(headers, ERR_CAPABILITY_MISSING)?;
-            Ok(Value::Map(vec![(Value::Uint(1), Value::Uint(0))]))
-        }
+        "capability-issue" => capability_issue(relay, headers, &value),
+        "capability-revoke" => capability_revoke(relay, headers, &value),
         "mailbox-delete" => mailbox_delete(relay, headers, &value),
+        "prekey-count" => Err(Failure::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            "not_found",
+            "prekey-count is reserved in this revision",
+        )),
         "locator-get" | "locator-resolve" => Err(Failure::new(
             StatusCode::NOT_FOUND,
             ERR_NOT_FOUND,
@@ -281,7 +325,9 @@ fn is_cbor(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v.starts_with("application/cbor"))
 }
 
-/// Reads the bearer token. The draft wants 32 bytes or more.
+/// Reads the bearer capability from the Authorization header. The
+/// binding carries the capability here and never in the body (https
+/// draft, "Operation paths").
 fn capability(headers: &HeaderMap, missing: u64) -> Result<[u8; 32], Failure> {
     let raw = headers
         .get(header::AUTHORIZATION)
@@ -308,6 +354,121 @@ fn capability(headers: &HeaderMap, missing: u64) -> Result<[u8; 32], Failure> {
     Ok(cap)
 }
 
+/// The stored form of a capability: SHA-512 cut to 32. The home never
+/// holds a capability, only its hash (relay draft, "capability-issue").
+fn cap_hash(cap: &[u8; 32]) -> [u8; 32] {
+    let d = Sha512::digest(cap);
+    let mut h = [0u8; 32];
+    h.copy_from_slice(&d[..32]);
+    h
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn live(expiry: u64, now: u64) -> bool {
+    expiry == 0 || expiry > now
+}
+
+/// capability-issue (relay draft, "capability-issue"): register the
+/// SHA-512/32 hash of a new capability under a scope. Scopes 1 and 2
+/// are issued under the device capability in the Authorization header
+/// and name a mailbox token; scope 3 is the hop form, with neither. A
+/// mailbox is created by the first scope-2 issue that presents an
+/// unknown token together with a device capability: the first claim
+/// wins, so a recipient creates each mailbox before announcing its
+/// epoch, and the intro mailbox is created before the locator that
+/// names it is published.
+fn capability_issue(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
+    let map = as_map(value)?;
+    let scope = as_uint(get(map, 3)?)?;
+    let expiry = as_uint(get(map, 4)?)?;
+    let hash = as_hash(get(map, 5)?)?;
+    let now = now_secs();
+    match scope {
+        1 | 2 => {
+            let dev = capability(headers, ERR_CAPABILITY_MISSING)?;
+            let dev_hash = cap_hash(&dev);
+            let token = as_token(get(map, 2)?)?;
+            let mut boxes = relay
+                .mailboxes
+                .lock()
+                .map_err(|_| Failure::internal("store lock"))?;
+            if scope == 2 && !boxes.contains_key(&token) {
+                // Creation: the home binds the token to the issuer's
+                // device capability, then registers the new one.
+                let mailbox = boxes.entry(token).or_default();
+                mailbox.devices.insert(dev_hash, 0);
+                mailbox.devices.insert(hash, expiry);
+                return Ok(Value::Map(Vec::new()));
+            }
+            let mailbox = boxes.get_mut(&token).ok_or_else(|| {
+                Failure::invalid("capability does not match this mailbox")
+            })?;
+            match mailbox.devices.get(&dev_hash) {
+                Some(&exp) if live(exp, now) => {}
+                _ => return Err(Failure::invalid("capability does not match this mailbox")),
+            }
+            if scope == 2 {
+                mailbox.devices.insert(hash, expiry);
+            } else {
+                mailbox.deposits.insert(hash, expiry);
+            }
+            Ok(Value::Map(Vec::new()))
+        }
+        3 => {
+            // Hop form: no device capability and no mailbox token, only
+            // the hash of a single-use onion capability (onion draft).
+            if map.iter().any(|(k, _)| *k == Value::Uint(2)) {
+                return Err(Failure::invalid("the hop form carries no mailbox token"));
+            }
+            let mut hops = relay
+                .hops
+                .lock()
+                .map_err(|_| Failure::internal("store lock"))?;
+            hops.insert(hash, (expiry, false));
+            Ok(Value::Map(Vec::new()))
+        }
+        _ => Err(Failure::invalid("unknown scope")),
+    }
+}
+
+/// capability-revoke (relay draft, "capability-revoke"): delete the
+/// stored hash from every mailbox the issuer's device capability is
+/// bound to. Revocation is silent: the correspondent is not notified
+/// by the home.
+fn capability_revoke(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
+    let map = as_map(value)?;
+    let dev = capability(headers, ERR_CAPABILITY_MISSING)?;
+    let dev_hash = cap_hash(&dev);
+    let hash = as_hash(get(map, 2)?)?;
+    let now = now_secs();
+    if let Ok(mut boxes) = relay.mailboxes.lock() {
+        for mailbox in boxes.values_mut() {
+            let issuer_live = mailbox
+                .devices
+                .get(&dev_hash)
+                .is_some_and(|&exp| live(exp, now));
+            if issuer_live {
+                mailbox.devices.remove(&hash);
+                mailbox.deposits.remove(&hash);
+            }
+        }
+    }
+    Ok(Value::Map(Vec::new()))
+}
+
+/// deposit (relay draft, "deposit"). The delivery capability travels
+/// in the Authorization header; the body's optional capability field,
+/// when present, must match it. The home checks the capability against
+/// its stored hash, checks the size class against the bytes, stores
+/// the envelope and returns a signed acknowledgement. An unknown token
+/// and an unregistered capability are refused alike, so the relay is
+/// no existence oracle for tokens.
 fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
     let req = DepositRequest::from_value(value).map_err(|e| {
         Failure::new(
@@ -318,8 +479,10 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
         )
     })?;
     let header_cap = capability(headers, ERR_CAPABILITY_MISSING)?;
-    if header_cap != req.capability {
-        return Err(Failure::invalid("header and body capability differ"));
+    if let Some(body_cap) = req.capability {
+        if body_cap != header_cap {
+            return Err(Failure::invalid("header and body capability differ"));
+        }
     }
     if !fits_class(req.envelope.body.len(), req.envelope.size_class) {
         return Err(Failure::new(
@@ -329,64 +492,75 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
             "envelope does not fit its size class",
         ));
     }
-
+    let hash = cap_hash(&header_cap);
+    let now = now_secs();
+    let body = req.envelope.body.clone();
     let mut boxes = relay
         .mailboxes
         .lock()
         .map_err(|_| Failure::internal("store lock"))?;
-    let mailbox = boxes.entry(req.mailbox_token).or_default();
-    match mailbox.capability {
-        None => mailbox.capability = Some(req.capability),
-        Some(bound) if bound != req.capability => {
-            return Err(Failure::invalid("capability does not match this mailbox"));
-        }
-        _ => {}
+    let mailbox = boxes
+        .get_mut(&req.mailbox_token)
+        .ok_or_else(|| Failure::invalid("capability does not match this mailbox"))?;
+    match mailbox.deposits.get(&hash) {
+        Some(&exp) if live(exp, now) => {}
+        _ => return Err(Failure::invalid("capability does not match this mailbox")),
     }
     if let Some(entry) = mailbox
         .entries
         .iter()
         .find(|e| e.envelope.body == req.envelope.body)
     {
-        return Ok(ack_value(&relay.home, entry.seq, &entry.envelope.body));
+        let seq = entry.seq;
+        return Ok(ack_value(&relay.home, seq, &req.mailbox_token, &body));
     }
     mailbox.next_seq += 1;
     let seq = mailbox.next_seq;
     mailbox.entries.push(Entry {
         seq,
         envelope: req.envelope,
-        capability: req.capability,
+        acked_by: Vec::new(),
     });
-    let stored = mailbox.entries.last().expect("just pushed");
-    Ok(ack_value(&relay.home, seq, &stored.envelope.body))
+    Ok(ack_value(&relay.home, seq, &req.mailbox_token, &body))
 }
 
-/// The signed deposit acknowledgement: `{1: seq, 2: sig}`. The signature
-/// covers the domain-separated input the relay draft defines. Edition-0
-/// clients that ignore field 2 keep working.
-fn ack_value(home: &HomeKey, seq: u64, envelope: &[u8]) -> Value {
-    let bucket = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() / 60)
-        .unwrap_or(0);
-    let msg = ack_input(&home.id, seq, envelope, bucket);
+/// The signed deposit acknowledgement: `{1: seq, 2: sig,
+/// 3: time-bucket}` (relay draft, "deposit"; envelope.cddl
+/// `deposit-ack`). The signature covers the six-field ack-input,
+/// which binds the mailbox commitment.
+fn ack_value(home: &HomeKey, seq: u64, token: &[u8; 32], envelope: &[u8]) -> Value {
+    let bucket = now_secs() / 60;
+    let msg = pamp::ack_input(&home.id, seq, envelope, bucket, token).expect("ack input encodes");
     let sig = root_sign(&home.sk, &msg);
-    Value::Map(vec![
-        (Value::Uint(1), Value::Uint(seq)),
-        (Value::Uint(2), Value::Bytes(sig)),
-    ])
+    DepositAck {
+        seq,
+        sig,
+        time_bucket: bucket,
+    }
+    .to_value()
 }
 
 /// The signed ack input, exposed so clients and tests can verify a
-/// signature without guessing the encoding: `{1: "pamp/ack/1", 2: seq,
-/// 3: envelope-hash, 4: home-id, 5: time-bucket}`, deterministically
-/// encoded.
-pub fn ack_input(home_id: &[u8; 32], seq: u64, envelope: &[u8], bucket: u64) -> Vec<u8> {
-    pamp::ack_input(home_id, seq, envelope, bucket).expect("ack input encodes")
+/// signature without guessing the encoding: the six-field map of the
+/// relay draft's deposit section, deterministically encoded.
+pub fn ack_input(
+    home_id: &[u8; 32],
+    seq: u64,
+    envelope: &[u8],
+    bucket: u64,
+    mailbox_token: &[u8; 32],
+) -> Vec<u8> {
+    pamp::ack_input(home_id, seq, envelope, bucket, mailbox_token).expect("ack input encodes")
 }
 
+/// fetch (relay draft, "fetch"). The device capability travels in the
+/// header; the home returns the envelopes past the cursor, with the
+/// next cursor. A device that holds no valid capability cannot fetch.
 fn fetch(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
     let req = FetchRequest::from_value(value).map_err(|e| Failure::invalid(e.to_string()))?;
     let cap = capability(headers, ERR_CAPABILITY_MISSING)?;
+    let hash = cap_hash(&cap);
+    let now = now_secs();
     let boxes = relay
         .mailboxes
         .lock()
@@ -400,10 +574,9 @@ fn fetch(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Fai
             ]));
         }
     };
-    if let Some(bound) = mailbox.capability {
-        if bound != cap {
-            return Err(Failure::invalid("capability does not match this mailbox"));
-        }
+    match mailbox.devices.get(&hash) {
+        Some(&exp) if live(exp, now) => {}
+        _ => return Err(Failure::invalid("capability does not match this mailbox")),
     }
     let mut out = Vec::new();
     let mut cursor = req.from_counter;
@@ -425,22 +598,34 @@ fn fetch(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Fai
     ]))
 }
 
+/// ack (relay draft, "ack"). The home deletes the envelope once every
+/// device capability bound to the token has acknowledged it. An ack
+/// for an envelope that does not exist returns success, so that a
+/// retry after a network failure does not produce an error.
 fn ack(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
     let map = as_map(value)?;
-    let token = as_bytes(get(map, 1)?)?;
-    let token: [u8; 32] = token
-        .try_into()
-        .map_err(|_| Failure::invalid("bad mailbox token"))?;
+    let token = as_token(get(map, 1)?)?;
     let seq = as_uint(get(map, 3)?)?;
     let cap = capability(headers, ERR_CAPABILITY_MISSING)?;
+    let hash = cap_hash(&cap);
+    let now = now_secs();
     if let Ok(mut boxes) = relay.mailboxes.lock() {
         if let Some(mailbox) = boxes.get_mut(&token) {
-            if let Some(bound) = mailbox.capability {
-                if bound != cap {
-                    return Err(Failure::invalid("capability does not match this mailbox"));
+            match mailbox.devices.get(&hash) {
+                Some(&exp) if live(exp, now) => {}
+                _ => return Err(Failure::invalid("capability does not match this mailbox")),
+            }
+            for entry in mailbox.entries.iter_mut() {
+                if entry.seq == seq && !entry.acked_by.contains(&hash) {
+                    entry.acked_by.push(hash);
                 }
             }
-            mailbox.entries.retain(|e| e.seq != seq);
+            let devices: Vec<[u8; 32]> = mailbox.devices.keys().copied().collect();
+            // retain KEEPS the entries the predicate accepts, so keep
+            // exactly those not yet acknowledged by every bound device.
+            mailbox
+                .entries
+                .retain(|e| !devices.iter().all(|d| e.acked_by.contains(d)));
         }
     }
     Ok(Value::Map(Vec::new()))
@@ -448,17 +633,15 @@ fn ack(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failu
 
 fn mailbox_delete(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
     let map = as_map(value)?;
-    let token = as_bytes(get(map, 2)?)?;
-    let token: [u8; 32] = token
-        .try_into()
-        .map_err(|_| Failure::invalid("bad mailbox token"))?;
+    let token = as_token(get(map, 2)?)?;
     let cap = capability(headers, ERR_CAPABILITY_MISSING)?;
+    let hash = cap_hash(&cap);
+    let now = now_secs();
     if let Ok(mut boxes) = relay.mailboxes.lock() {
         if let Some(mailbox) = boxes.get(&token) {
-            if let Some(bound) = mailbox.capability {
-                if bound != cap {
-                    return Err(Failure::invalid("capability does not match this mailbox"));
-                }
+            match mailbox.devices.get(&hash) {
+                Some(&exp) if live(exp, now) => {}
+                _ => return Err(Failure::invalid("capability does not match this mailbox")),
             }
         }
         boxes.remove(&token);
@@ -468,16 +651,15 @@ fn mailbox_delete(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<V
 
 fn push_subscribe(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, Failure> {
     let map = as_map(value)?;
-    let endpoint = as_text(get(map, 1)?)?;
+    // push-subscribe-request: {2: endpoint, 3: subscription keys}.
+    let endpoint = as_text(get(map, 2)?)?;
+    let _keys = as_bytes(get(map, 3)?)?;
     let _cap = capability(headers, ERR_CAPABILITY_MISSING)?;
     let token = [0u8; 32];
     if let Ok(mut pushes) = relay.pushes.lock() {
         pushes.insert(token.to_vec(), endpoint.as_bytes().to_vec());
     }
-    Ok(Value::Map(vec![(
-        Value::Uint(1),
-        Value::Bytes(token.to_vec()),
-    )]))
+    Ok(Value::Map(vec![(Value::Uint(1), Value::Bytes(token.to_vec()))]))
 }
 
 fn fits_class(len: usize, class: u64) -> bool {
@@ -527,6 +709,18 @@ fn as_text(value: &Value) -> Result<&str, Failure> {
         Value::Text(t) => Ok(t),
         _ => Err(Failure::invalid("expected text")),
     }
+}
+
+fn as_token(value: &Value) -> Result<[u8; 32], Failure> {
+    as_bytes(value)?
+        .try_into()
+        .map_err(|_| Failure::invalid("bad mailbox token"))
+}
+
+fn as_hash(value: &Value) -> Result<[u8; 32], Failure> {
+    as_bytes(value)?
+        .try_into()
+        .map_err(|_| Failure::invalid("bad capability hash"))
 }
 
 /// One legacy upstream: the Host to send, the address to connect to, an
@@ -874,6 +1068,86 @@ mod tests {
 
         assert!(upstream("relay.example.org").is_err());
         assert!(upstream("https://").is_err());
+    }
+
+    #[test]
+    fn ack_marks_and_deletes_per_device() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let relay = Relay::new();
+        let token = [7u8; 32];
+        let dev = [1u8; 32];
+        let snd = [2u8; 32];
+        let hdr = |cap: [u8; 32]| {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/cbor"),
+            );
+            h.insert(
+                header::AUTHORIZATION,
+                header::HeaderValue::from_str(&format!("PAMP {}", URL_SAFE_NO_PAD.encode(cap)))
+                    .unwrap(),
+            );
+            h
+        };
+        let issue = |scope: u64, hash: [u8; 32]| {
+            encode(&Value::Map(vec![
+                (Value::Uint(2), Value::Bytes(token.to_vec())),
+                (Value::Uint(3), Value::Uint(scope)),
+                (Value::Uint(4), Value::Uint(0)),
+                (Value::Uint(5), Value::Bytes(hash.to_vec())),
+            ]))
+            .unwrap()
+        };
+        dispatch(&relay, "capability-issue", &hdr(dev), &issue(2, cap_hash(&dev))).unwrap();
+        dispatch(&relay, "capability-issue", &hdr(dev), &issue(1, cap_hash(&snd))).unwrap();
+        let dep = DepositRequest {
+            mailbox_token: token,
+            capability: None,
+            envelope: Envelope {
+                mailbox_token: token,
+                size_class: 0,
+                time_class: 0,
+                body: vec![5u8; 10],
+            },
+        };
+        let dep = encode(&dep.to_value()).unwrap();
+        dispatch(&relay, "deposit", &hdr(snd), &dep).unwrap();
+        let fetch = encode(&Value::Map(vec![
+            (Value::Uint(1), Value::Bytes(token.to_vec())),
+            (Value::Uint(3), Value::Uint(0)),
+        ]))
+        .unwrap();
+        let page = dispatch(&relay, "fetch", &hdr(dev), &fetch).unwrap();
+        let entries = match &page {
+            Value::Map(m) => m
+                .iter()
+                .find(|(k, _)| *k == Value::Uint(1))
+                .map(|(_, v)| v.clone())
+                .unwrap(),
+            _ => panic!(),
+        };
+        match entries { Value::Array(a) => assert_eq!(a.len(), 1), _ => panic!() };
+        let ackbody = encode(&Value::Map(vec![
+            (Value::Uint(1), Value::Bytes(token.to_vec())),
+            (Value::Uint(3), Value::Uint(1)),
+        ]))
+        .unwrap();
+        dispatch(&relay, "ack", &hdr(dev), &ackbody).unwrap();
+        let page = dispatch(&relay, "fetch", &hdr(dev), &fetch).unwrap();
+        let entries = match &page {
+            Value::Map(m) => m
+                .iter()
+                .find(|(k, _)| *k == Value::Uint(1))
+                .map(|(_, v)| v.clone())
+                .unwrap(),
+            _ => panic!(),
+        };
+        match entries {
+            Value::Array(a) => assert_eq!(a.len(), 0, "acked entry is deleted"),
+            _ => panic!(),
+        };
     }
 
     #[test]
