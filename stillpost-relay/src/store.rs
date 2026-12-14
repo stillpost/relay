@@ -40,8 +40,8 @@ pub struct StoredMailbox {
     pub next_seq: u64,
     /// `(scope, hash, expiry)`.
     pub caps: Vec<(u64, [u8; 32], u64)>,
-    /// `(seq, envelope CBOR, acked-by hashes)`.
-    pub entries: Vec<(u64, Vec<u8>, Vec<[u8; 32]>)>,
+    /// `(seq, envelope CBOR, acked-by hashes, retention mark)`.
+    pub entries: Vec<(u64, Vec<u8>, Vec<[u8; 32]>, bool)>,
 }
 
 /// Everything the relay holds, as loaded at startup.
@@ -100,6 +100,15 @@ CREATE TABLE IF NOT EXISTS push_sub (
   endpoint TEXT NOT NULL,
   keys BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS statement (
+  ord INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind INTEGER NOT NULL,
+  signed BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kt_leaf (
   idx INTEGER PRIMARY KEY,
   record BLOB NOT NULL
@@ -153,6 +162,14 @@ impl Store {
     pub fn open(path: &Path) -> StoreResult<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        // 0.8: the retention mark. Stores from 0.7 and earlier gain the
+        // column with every envelope unmarked.
+        let has_mark = conn
+            .prepare("SELECT 1 FROM pragma_table_info('entry') WHERE name = 'marked'")?
+            .exists([])?;
+        if !has_mark {
+            conn.execute_batch("ALTER TABLE entry ADD COLUMN marked INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -313,6 +330,64 @@ impl Store {
         })
     }
 
+    /// The retention sweep (relay draft, "ack": "or at its retention
+    /// limit"): deletes every entry marked at the previous sweep, marks
+    /// the rest, and records the sweep time, in one transaction. An
+    /// envelope therefore lives between one and two retention periods,
+    /// and the home keeps a single bit per envelope, never a timestamp.
+    pub fn sweep(&self, now: u64) -> StoreResult<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM entry WHERE marked = 1", [])?;
+            tx.execute("UPDATE entry SET marked = 1", [])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sweep', ?1)",
+                params![now as i64],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// The last sweep time, if any sweep has run.
+    pub fn last_sweep(&self) -> StoreResult<Option<u64>> {
+        self.with(|c| {
+            let v: Option<i64> = c
+                .query_row("SELECT value FROM meta WHERE key = 'last_sweep'", [], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            Ok(v.map(|v| v as u64))
+        })
+    }
+
+    /// Appends a signed statement (1 canary, 2 seizure disclosure).
+    pub fn put_statement(&self, kind: u64, signed: &[u8]) -> StoreResult<u64> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO statement (kind, signed) VALUES (?1, ?2)",
+                params![kind as i64, signed],
+            )?;
+            Ok(c.last_insert_rowid() as u64)
+        })
+    }
+
+    /// Signed statements after `ord`, as `(ord, kind, signed)`.
+    pub fn statements_after(&self, ord: u64) -> StoreResult<Vec<(u64, u64, Vec<u8>)>> {
+        self.with(|c| {
+            let mut stmt =
+                c.prepare("SELECT ord, kind, signed FROM statement WHERE ord > ?1 ORDER BY ord")?;
+            let rows = stmt.query_map(params![ord as i64], |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })?;
+            rows.collect::<Result<_, _>>().map_err(Into::into)
+        })
+    }
+
     /// Deletes push subscriptions (gone at the push service, or their
     /// device capability revoked).
     pub fn del_push(&self, tokens: &[[u8; 32]]) -> StoreResult<()> {
@@ -400,18 +475,19 @@ impl Store {
                     mb.caps.push((scope as u64, arr32(hash)?, expiry as u64));
                 }
                 let mut stmt = c.prepare(
-                    "SELECT seq, envelope, acked_by FROM entry WHERE token = ?1 ORDER BY seq",
+                    "SELECT seq, envelope, acked_by, marked FROM entry WHERE token = ?1 ORDER BY seq",
                 )?;
                 let rows = stmt.query_map(params![mb.token.as_slice()], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
                         r.get::<_, Vec<u8>>(1)?,
                         r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, i64>(3)?,
                     ))
                 })?;
                 for row in rows {
-                    let (seq, env, by) = row?;
-                    mb.entries.push((seq as u64, env, split(&by)?));
+                    let (seq, env, by, marked) = row?;
+                    mb.entries.push((seq as u64, env, split(&by)?, marked != 0));
                 }
             }
             let mut hops = Vec::new();

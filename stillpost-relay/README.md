@@ -35,6 +35,21 @@ The Stillpost relay. One origin, two protocol lines:
   served as pending until they take effect. The home is its own single
   witness, and labels are a plain hash until the drafts select the VRF;
   the wire forms the -00 CDDL leaves open are pinned in `pamp::kt`;
+- the canary and seizure disclosures (relay draft, "Canary and seizure
+  disclosure") are signed by the operator, never by the server on its
+  own: `stillpost-relay canary` signs one for the current minute bucket,
+  `stillpost-relay disclose TOKEN...` signs a disclosure and burns the
+  named mailboxes. Both run against the same `PAMP_HOME_KEY` and
+  `PAMP_STORE` as the server, which picks them up within a minute and
+  serves them at `GET /pamp/v1/canary` (the latest; `not_found` before
+  the first) and `GET /pamp/v1/disclosures` (a CBOR array). Clients
+  treat a canary older than 48 hours as a dead or coerced home, so sign
+  one at least every two days, by hand: an automated canary keeps
+  signing after it stops being true;
+- envelopes nobody acknowledges are deleted at the retention limit: a
+  sweep each period deletes what the previous sweep marked, so an
+  envelope lives one to two periods (`PAMP_RETENTION_DAYS`, default 7)
+  and the home keeps one bit per envelope, no timestamps;
 - `onion-forward` (op 12) is not implemented.
 
 PAMP state, the log included, is served from memory. With `PAMP_STORE`
@@ -47,6 +62,7 @@ memory only.
 | Variable | Meaning |
 |---|---|
 | `PAMP_STORE` | path of the SQLite file that makes PAMP state durable; without it state is memory only |
+| `PAMP_RETENTION_DAYS` | retention period for unacknowledged envelopes (default 7; they live 7 to 14 days) |
 | `PAMP_HOME_KEY` | 153-byte hex seed of the home signing key; without it the key is ephemeral and every restart breaks clients' pins |
 | `STILLPOST_LEGACY_UPSTREAM` | URL of the legacy relay (`http`, `https`, `ws`, `wss`); without it only `/pamp/v1/*` answers |
 | `STILLPOST_LEGACY_CA` | PEM file trusted for an `https`/`wss` upstream with a private CA |

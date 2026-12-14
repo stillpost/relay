@@ -99,6 +99,8 @@ pub struct Entry {
     /// (relay draft, "ack": the envelope is deleted once every bound
     /// device capability has acknowledged).
     pub acked_by: Vec<[u8; 32]>,
+    /// Marked at the last retention sweep; the next sweep deletes it.
+    pub marked: bool,
 }
 
 /// One mailbox. The home stores capability HASHES, never capabilities:
@@ -132,7 +134,33 @@ pub struct Relay {
     kt: Mutex<locator::LocatorLog>,
     /// Write-through persistence; `None` keeps everything in memory.
     store: Option<std::sync::Arc<store::Store>>,
+    /// Signed canaries and seizure disclosures (relay draft, "Canary
+    /// and seizure disclosure").
+    statements: Mutex<Statements>,
+    /// The retention period in seconds: an undelivered envelope lives
+    /// between one and two periods (relay draft, "ack").
+    retention: u64,
+    /// Unix seconds of the last retention sweep.
+    last_sweep: Mutex<u64>,
+    /// How often the maintenance task runs.
+    maintenance: std::time::Duration,
 }
+
+/// The statements a home has signed, as served.
+#[derive(Default)]
+struct Statements {
+    /// The highest store row applied (statements signed by the operator
+    /// command land in the store and are picked up by the server).
+    applied: u64,
+    /// The latest canary, encoded.
+    canary: Option<Vec<u8>>,
+    /// Every seizure disclosure, encoded, oldest first.
+    disclosures: Vec<Vec<u8>>,
+}
+
+/// The default retention period: 7 days, so an envelope nobody fetches
+/// is gone within 14.
+pub const DEFAULT_RETENTION_SECS: u64 = 7 * 24 * 3600;
 
 impl Relay {
     pub fn new() -> Self {
@@ -191,7 +219,7 @@ impl Relay {
                         other => return Err(format!("store: unknown scope {other}")),
                     };
                 }
-                for (seq, env, acked_by) in mb.entries {
+                for (seq, env, acked_by, marked) in mb.entries {
                     let value = decode(&env).map_err(|e| format!("store: envelope: {e}"))?;
                     let envelope = Envelope::from_value(&value)
                         .map_err(|e| format!("store: envelope: {e}"))?;
@@ -199,6 +227,7 @@ impl Relay {
                         seq,
                         envelope,
                         acked_by,
+                        marked,
                     });
                 }
                 boxes.insert(mb.token, mailbox);
@@ -226,19 +255,157 @@ impl Relay {
                 &snap.kt_index,
             )
             .map_err(|e| format!("store: log: {e:?}"))?;
+        if let Some(at) = store.last_sweep().map_err(|e| e.0)? {
+            *self.last_sweep.lock().map_err(|_| "store lock")? = at;
+        }
         self.store = Some(store);
+        self.apply_statements().map_err(|f| f.detail)?;
         Ok(self)
+    }
+
+    /// Sets the retention period in seconds (an undelivered envelope is
+    /// deleted after between one and two periods).
+    pub fn with_retention(mut self, seconds: u64) -> Self {
+        self.retention = seconds.max(1);
+        self
+    }
+
+    /// Sets how often the maintenance task (retention sweep, statements
+    /// signed by the operator command) runs. Default one minute.
+    pub fn with_maintenance_interval(mut self, every: std::time::Duration) -> Self {
+        self.maintenance = every;
+        self
+    }
+
+    /// Signs a statement with the home key, stores it and applies it:
+    /// a canary becomes the one served, a seizure disclosure burns the
+    /// mailboxes it names (relay draft, "Canary and seizure
+    /// disclosure"). The operator runs this; a server that signs
+    /// canaries on its own would keep signing under compulsion, which
+    /// is exactly what a canary must not do.
+    pub fn publish_statement(&self, statement: pamp::Statement) -> Result<Vec<u8>, String> {
+        let kind = match statement {
+            pamp::Statement::Canary { .. } => 1,
+            pamp::Statement::Seizure { .. } => 2,
+        };
+        let signed = pamp::SignedStatement::sign(statement, &self.home.sk)
+            .and_then(|s| s.encode())
+            .map_err(|e| e.to_string())?;
+        match &self.store {
+            Some(store) => {
+                store.put_statement(kind, &signed).map_err(|e| e.0)?;
+                self.apply_statements().map_err(|f| f.detail)?;
+            }
+            None => {
+                self.apply_one(kind, &signed).map_err(|f| f.detail)?;
+            }
+        }
+        Ok(signed)
+    }
+
+    /// Applies statements the store holds past the last one applied.
+    fn apply_statements(&self) -> Result<(), Failure> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let applied = self
+            .statements
+            .lock()
+            .map_err(|_| Failure::internal("store lock"))?
+            .applied;
+        let fresh = store
+            .statements_after(applied)
+            .map_err(|e| Failure::internal(e.0))?;
+        for (ord, kind, signed) in fresh {
+            self.apply_one(kind, &signed)?;
+            self.statements
+                .lock()
+                .map_err(|_| Failure::internal("store lock"))?
+                .applied = ord;
+        }
+        Ok(())
+    }
+
+    fn apply_one(&self, kind: u64, signed: &[u8]) -> Result<(), Failure> {
+        let parsed =
+            pamp::SignedStatement::decode(signed).map_err(|e| Failure::internal(e.to_string()))?;
+        if let pamp::Statement::Seizure { tokens, .. } = &parsed.statement {
+            let mut boxes = self
+                .mailboxes
+                .lock()
+                .map_err(|_| Failure::internal("store lock"))?;
+            for token in tokens {
+                if boxes.contains_key(token) {
+                    persist(self, |st| st.delete_mailbox(token))?;
+                    boxes.remove(token);
+                }
+            }
+        }
+        let mut st = self
+            .statements
+            .lock()
+            .map_err(|_| Failure::internal("store lock"))?;
+        match kind {
+            1 => st.canary = Some(signed.to_vec()),
+            _ => st.disclosures.push(signed.to_vec()),
+        }
+        Ok(())
+    }
+
+    /// One maintenance pass: statements signed by the operator command,
+    /// then the retention sweep when a period has passed.
+    fn maintain(&self) -> Result<(), Failure> {
+        self.apply_statements()?;
+        let now = now_secs();
+        let mut last = self
+            .last_sweep
+            .lock()
+            .map_err(|_| Failure::internal("store lock"))?;
+        if now.saturating_sub(*last) < self.retention {
+            return Ok(());
+        }
+        let mut boxes = self
+            .mailboxes
+            .lock()
+            .map_err(|_| Failure::internal("store lock"))?;
+        persist(self, |st| st.sweep(now))?;
+        for mailbox in boxes.values_mut() {
+            mailbox.entries.retain(|e| !e.marked);
+            for e in mailbox.entries.iter_mut() {
+                e.marked = true;
+            }
+        }
+        *last = now;
+        Ok(())
     }
 
     /// Builds the HTTP router. PAMP paths go to this crate; every other
     /// path goes to the legacy relay.
     pub fn router(self) -> Router {
+        let relay = std::sync::Arc::new(self);
+        // The maintenance task holds a weak reference, so a dropped
+        // router stops it.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let weak = std::sync::Arc::downgrade(&relay);
+            let every = relay.maintenance;
+            rt.spawn(async move {
+                let mut tick = tokio::time::interval(every);
+                tick.tick().await;
+                loop {
+                    tick.tick().await;
+                    let Some(relay) = weak.upgrade() else { break };
+                    let _ = tokio::task::spawn_blocking(move || relay.maintain()).await;
+                }
+            });
+        }
         Router::new()
             .route("/pamp/v1/{op}", post(handle))
             .route("/pamp/v1/home-key", axum_get(home_key))
             .route("/pamp/v1/home-custody", axum_get(home_custody))
+            .route("/pamp/v1/canary", axum_get(canary))
+            .route("/pamp/v1/disclosures", axum_get(disclosures))
             .fallback(legacy)
-            .with_state(std::sync::Arc::new(self))
+            .with_state(relay)
     }
 }
 
@@ -253,6 +420,10 @@ impl Default for Relay {
             home: HomeKey::generate(),
             kt: Mutex::new(locator::LocatorLog::default()),
             store: None,
+            statements: Mutex::new(Statements::default()),
+            retention: DEFAULT_RETENTION_SECS,
+            last_sweep: Mutex::new(now_secs()),
+            maintenance: std::time::Duration::from_secs(60),
         }
     }
 }
@@ -355,6 +526,42 @@ async fn home_key(State(relay): State<std::sync::Arc<Relay>>) -> Response {
         relay.home.pk.clone(),
     )
         .into_response()
+}
+
+/// The latest signed canary, deterministic CBOR (`signed-statement`).
+/// The relay draft says the home "publishes the signed statement" but
+/// names no path; this one is pinned for -01. No canary yet is
+/// `not_found`, which a client treats as a late canary.
+async fn canary(State(relay): State<std::sync::Arc<Relay>>) -> Response {
+    let latest = relay.statements.lock().ok().and_then(|s| s.canary.clone());
+    match latest {
+        Some(bytes) => ([(header::CONTENT_TYPE, "application/cbor")], bytes).into_response(),
+        None => problem(Failure::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            "not_found",
+            "this home has published no canary",
+        )),
+    }
+}
+
+/// Every seizure disclosure this home has signed, as a CBOR array of
+/// `signed-statement` (empty when there are none). Path pinned for -01.
+async fn disclosures(State(relay): State<std::sync::Arc<Relay>>) -> Response {
+    let items: Vec<Value> = relay
+        .statements
+        .lock()
+        .map(|s| {
+            s.disclosures
+                .iter()
+                .filter_map(|b| decode(b).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    match encode(&Value::Array(items)) {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "application/cbor")], bytes).into_response(),
+        Err(e) => problem(Failure::internal(e.to_string())),
+    }
 }
 
 /// A home under threshold custody serves its declaration here; this
@@ -722,6 +929,7 @@ fn deposit(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<Value, F
         seq,
         envelope: req.envelope,
         acked_by: Vec::new(),
+        marked: false,
     });
     // Wake every device subscribed under a capability live on this
     // mailbox. A duplicate deposit (above) wakes nobody: nothing new
