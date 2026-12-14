@@ -2,7 +2,7 @@
 
 One origin, two protocol editions.
 
-The Rust `pamp-relay` serves the Private Asynchronous Messaging Protocol
+The Rust `stillpost-relay` serves the Private Asynchronous Messaging Protocol
 at `/pamp/v1/*`. Every other path is forwarded to the Go relay beside it,
 which keeps SPT/1 and SPT/1.1 clients working at `/v1/*`, with the
 descriptor and its capability list. Older clients see no change.
@@ -21,7 +21,7 @@ ciphertext.
 
 ## Layout
 
-- `pamp-relay/`: the Rust PAMP relay and the front door.
+- `stillpost-relay/`: the Rust PAMP relay and the front door.
 - `Cargo.toml`: the Rust workspace.
 - `cmd/stillpost-server`: the Go SPT server binary.
 - `cmd/spt-fixturegen`: regenerates the Go half of the conformance
@@ -46,7 +46,7 @@ only `/pamp/v1/*` answers.
 
 ```sh
 go run ./cmd/stillpost-server -addr 127.0.0.1:8443 -plaintext -store memory
-PAMP_LEGACY_UPSTREAM=http://127.0.0.1:8443 cargo run -- 127.0.0.1:8444
+STILLPOST_LEGACY_UPSTREAM=http://127.0.0.1:8443 cargo run -- 127.0.0.1:8444
 ```
 
 `GET /v1/descriptor` through `127.0.0.1:8444` returns the same bytes as the
@@ -59,8 +59,8 @@ A development relay makes its own self-signed TLS certificate in
 `<data>/tls-cert.pem`. Point the tunnel at that file so it trusts it:
 
 ```sh
-PAMP_LEGACY_CA=/tmp/sptdata/tls-cert.pem \
-PAMP_LEGACY_UPSTREAM=https://localhost:8443 \
+STILLPOST_LEGACY_CA=/tmp/sptdata/tls-cert.pem \
+STILLPOST_LEGACY_UPSTREAM=https://localhost:8443 \
   cargo run -- 127.0.0.1:8444
 ```
 
@@ -74,6 +74,15 @@ protocol repository checked out beside this one):
 scripts/conformance.sh
 ```
 
+## Deployment
+
+`deploy/Dockerfile.relay` builds one image with both relays, and
+`deploy/relay-entrypoint.sh` runs them as one machine: the Go relay on
+`127.0.0.1:8444` (with the `fly.toml` flags, its `/data` volume and TURN
+on UDP), and `stillpost-relay` on the public port `8443` in front of it.
+If either exits, both stop and the platform restarts the machine. Set
+`PAMP_HOME_KEY` as a secret so the PAMP home key survives restarts.
+
 ## Licence
 
 The legacy Go relay (SPT/1 and SPT/1.1) is licensed under the GNU Affero
@@ -81,5 +90,5 @@ General Public License v3.0 only: it is a network service, and anyone
 running a modified one must offer its users the modified source. See
 `LICENSE` and `NOTICE`.
 
-The Rust PAMP relay in `pamp-relay/` is licensed under the Mozilla Public
-License 2.0; see `pamp-relay/LICENSE`.
+The Rust PAMP relay in `stillpost-relay/` is licensed under the Mozilla Public
+License 2.0; see `stillpost-relay/LICENSE`.

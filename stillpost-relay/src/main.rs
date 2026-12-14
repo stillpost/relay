@@ -1,8 +1,9 @@
-//! Runs the PAMP reference relay.
+//! Runs the Stillpost relay: PAMP at `/pamp/v1/*`, every other path
+//! forwarded to the legacy SPT/1 and SPT/1.1 relay.
 
 use std::net::SocketAddr;
 
-use pamp_relay::Relay;
+use stillpost_relay::Relay;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,13 +26,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("  home signing key: ephemeral (set PAMP_HOME_KEY to persist)");
         }
     }
-    if let Ok(upstream) = std::env::var("PAMP_LEGACY_UPSTREAM") {
+    if let Ok(upstream) = std::env::var("STILLPOST_LEGACY_UPSTREAM") {
         println!("  legacy SPT relay: {upstream}");
         relay = relay.with_legacy(upstream);
     } else {
-        println!("  legacy SPT relay: off (set PAMP_LEGACY_UPSTREAM)");
+        println!("  legacy SPT relay: off (set STILLPOST_LEGACY_UPSTREAM)");
     }
-    println!("PAMP relay (edition 0) on http://{addr}");
+    println!("Stillpost relay on http://{addr}");
     println!("  POST /pamp/v1/{{deposit,fetch,ack,prekey-count,mailbox-delete}}");
     axum::serve(listener, relay.router())
         .with_graceful_shutdown(shutdown())

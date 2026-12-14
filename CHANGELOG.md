@@ -1,16 +1,38 @@
 # Changelog
 
-This file has two version lines. `pamp-relay` is the Rust crate (0.1.0 and
-0.2.0). The other sections record the legacy relay history (0.2.0 to
-0.4.1).
+This file has two version lines. `stillpost-relay` is the Rust crate,
+named `pamp-relay` up to 0.4.0. The other sections record the legacy Go
+relay history (0.2.0 to 0.4.1).
 
-## Unreleased
+## stillpost-relay 0.5.0 — 2026-12-14
 
-- Signed deposit acknowledgements: the relay signs `{seq, sig}` acks with
-  a composite ML-DSA-87 plus Ed448 home key (`PAMP_HOME_KEY` hex seed of
-  153 bytes, else ephemeral) and serves the canonical public key at
-  `GET /pamp/v1/home-key`. Edition-0 clients that ignore the signature
-  keep working.
+- Renamed from `pamp-relay`: the crate is the Stillpost relay, serving
+  PAMP natively and SPT/1 and SPT/1.1 through the legacy relay. The
+  library is `stillpost_relay`; `PAMP_LEGACY_UPSTREAM` and
+  `PAMP_LEGACY_CA` are now `STILLPOST_LEGACY_UPSTREAM` and
+  `STILLPOST_LEGACY_CA`. `PAMP_HOME_KEY` keeps its name.
+- The legacy proxy is faithful for real traffic: every value of a
+  repeated response header comes back (it kept one), bodies up to the
+  legacy relay's own 16 MiB cap pass through so oversized ones get its
+  413, and the timeout follows its two-minute window (was 30 s).
+- Deployed in front of the Go relay on one machine (`deploy/`).
+
+## pamp-relay 0.4.0 — 2026-12-14
+
+- `locator-publish`, `locator-resolve` and `locator-get` over an
+  in-process key transparency log: signed heads, inclusion and
+  consistency proofs, the merge delay, staged updates served as pending.
+- Errors follow the relay registry: proof-invalid 7, version-stale 8,
+  not-found 9, unsupported-media-type 12 (was 2).
+
+## pamp-relay 0.3.0 — 2026-12-14
+
+- Draft-00 mailbox and capability machinery: capability hashes with
+  scopes 1, 2 and 3, first-claim mailbox creation, per-device acks,
+  six-field signed receipts, the 1052672-byte frame ceiling.
+- Signed deposit acknowledgements under a composite ML-DSA-87 plus
+  Ed448 home key (`PAMP_HOME_KEY`, else ephemeral), served at
+  `GET /pamp/v1/home-key`.
 
 ## pamp-relay 0.2.0 — 2026-12-11
 

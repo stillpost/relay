@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the real Go relay with TLS and checks the Rust relay's /v1/stream
 # tunnel against it. The Go relay makes a self-signed certificate in its
-# data directory; the tunnel trusts it through PAMP_LEGACY_CA.
+# data directory; the tunnel trusts it through STILLPOST_LEGACY_CA.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -35,5 +35,5 @@ fi
 sleep 0.5
 
 PAMP_TEST_LEGACY_UPSTREAM="https://localhost:$port" \
-PAMP_LEGACY_CA="$data/tls-cert.pem" \
-  cargo test -p pamp-relay --test go_relay -- --ignored --nocapture
+STILLPOST_LEGACY_CA="$data/tls-cert.pem" \
+  cargo test -p stillpost-relay --test go_relay -- --ignored --nocapture

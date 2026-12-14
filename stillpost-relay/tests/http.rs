@@ -105,7 +105,7 @@ async fn the_relay_contract_over_http() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, pamp_relay::Relay::new().router())
+        axum::serve(listener, stillpost_relay::Relay::new().router())
             .await
             .unwrap();
     });
@@ -289,7 +289,7 @@ async fn legacy_stream_is_tunnelled() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let relay = pamp_relay::Relay::new().with_legacy(format!("http://{fake_addr}"));
+    let relay = stillpost_relay::Relay::new().with_legacy(format!("http://{fake_addr}"));
     tokio::spawn(async move { axum::serve(listener, relay.router()).await.unwrap() });
 
     let request = http::Request::builder()
@@ -336,7 +336,7 @@ async fn legacy_paths_are_forwarded() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let relay = pamp_relay::Relay::new().with_legacy(format!("http://{fake_addr}"));
+    let relay = stillpost_relay::Relay::new().with_legacy(format!("http://{fake_addr}"));
     tokio::spawn(async move { axum::serve(listener, relay.router()).await.unwrap() });
 
     let response = ureq::get(&format!("http://{addr}/v1/descriptor"))
@@ -360,12 +360,12 @@ async fn message_over_http_with_the_client_library() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, pamp_relay::Relay::new().router())
+        axum::serve(listener, stillpost_relay::Relay::new().router())
             .await
             .unwrap();
     });
     let url = format!("http://{addr}");
-    let base = std::env::temp_dir().join(format!("pamp-relay-client-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("stillpost-relay-client-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
 
     let (mut alice, _phrase_a) =
@@ -408,7 +408,7 @@ async fn locator_operations_map_onto_the_error_registry() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, pamp_relay::Relay::new().router())
+        axum::serve(listener, stillpost_relay::Relay::new().router())
             .await
             .unwrap();
     });
@@ -503,4 +503,89 @@ async fn locator_operations_map_onto_the_error_registry() {
     .await
     .unwrap();
     assert_eq!(code_of(&raw), Value::Uint(12));
+}
+
+/// The proxy is faithful for legacy control traffic: a large POST body
+/// arrives intact, the client address the Fly edge stamps reaches the
+/// legacy relay (it rate-limits on it), repeated response headers all
+/// come back, and the legacy relay's own 413 passes through unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_control_traffic_is_forwarded_faithfully() {
+    use axum::extract::DefaultBodyLimit;
+    use axum::http::HeaderMap;
+    use axum::{Router, routing::post};
+
+    let fake = Router::new()
+        .route(
+            "/v1/control",
+            post(|headers: HeaderMap, body: axum::body::Bytes| async move {
+                let ip = headers
+                    .get("fly-client-ip")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("none")
+                    .to_string();
+                (
+                    axum::response::AppendHeaders([("set-cookie", "a=1"), ("set-cookie", "b=2")]),
+                    format!("{} {ip}", body.len()),
+                )
+            }),
+        )
+        .route(
+            "/v1/too-big",
+            post(|| async {
+                (
+                    axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                    "legacy says too large",
+                )
+            }),
+        )
+        .layer(DefaultBodyLimit::disable());
+    let fake_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fake_addr = fake_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(fake_listener, fake).await.unwrap() });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let relay = stillpost_relay::Relay::new().with_legacy(format!("http://{fake_addr}"));
+    tokio::spawn(async move { axum::serve(listener, relay.router()).await.unwrap() });
+
+    let (status, cookies, body) = tokio::task::spawn_blocking(move || {
+        // 12 MiB: well under the legacy cap, far over the old buffering.
+        let payload = vec![0x5au8; 12 << 20];
+        let response = ureq::post(&format!("http://{addr}/v1/control"))
+            .set("Content-Type", "application/cbor")
+            .set("Fly-Client-IP", "203.0.113.7")
+            .send_bytes(&payload)
+            .unwrap();
+        let status = response.status();
+        let cookies: Vec<String> = response
+            .all("set-cookie")
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let mut body = String::new();
+        response.into_reader().read_to_string(&mut body).unwrap();
+        (status, cookies, body)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body, format!("{} 203.0.113.7", 12 << 20));
+    assert_eq!(cookies, vec!["a=1".to_string(), "b=2".to_string()]);
+
+    let (status, body) = tokio::task::spawn_blocking(move || {
+        let response = match ureq::post(&format!("http://{addr}/v1/too-big")).send_bytes(b"x") {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => panic!("request failed: {e}"),
+        };
+        let status = response.status();
+        let mut body = String::new();
+        response.into_reader().read_to_string(&mut body).unwrap();
+        (status, body)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 413);
+    assert_eq!(body, "legacy says too large");
 }

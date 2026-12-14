@@ -125,7 +125,7 @@ fn verify_ack(
         .as_secs()
         / 60;
     for bucket in [minute, minute - 1, minute + 1] {
-        let input = pamp_relay::ack_input(home_id, seq, envelope, bucket, token);
+        let input = stillpost_relay::ack_input(home_id, seq, envelope, bucket, token);
         if root_verify(pk, &input, sig).is_ok() {
             return;
         }
@@ -140,7 +140,7 @@ async fn deposit_ack_is_signed_and_verifies() {
     tokio::spawn(async move {
         axum::serve(
             listener,
-            pamp_relay::Relay::new()
+            stillpost_relay::Relay::new()
                 .with_home_key(&SEED)
                 .unwrap()
                 .router(),
@@ -236,7 +236,7 @@ async fn deposit_ack_is_signed_and_verifies() {
     verify_ack(&pk, &home_id, 1, &body, &token, &sig2);
 
     // Tampering with any input byte breaks the signature.
-    let input = pamp_relay::ack_input(&home_id, 1, &body, 0, &token);
+    let input = stillpost_relay::ack_input(&home_id, 1, &body, 0, &token);
     assert!(
         root_verify(&pk, &input, &sig).is_err(),
         "a wrong bucket must not verify"
@@ -245,7 +245,7 @@ async fn deposit_ack_is_signed_and_verifies() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_seed_derives_the_same_home_key() {
-    async fn serve_and_fetch(relay: pamp_relay::Relay) -> Vec<u8> {
+    async fn serve_and_fetch(relay: stillpost_relay::Relay) -> Vec<u8> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let url = format!("http://{addr}");
@@ -259,8 +259,8 @@ async fn the_same_seed_derives_the_same_home_key() {
         raw
     }
 
-    let a = pamp_relay::Relay::new().with_home_key(&SEED).unwrap();
-    let b = pamp_relay::Relay::new().with_home_key(&SEED).unwrap();
+    let a = stillpost_relay::Relay::new().with_home_key(&SEED).unwrap();
+    let b = stillpost_relay::Relay::new().with_home_key(&SEED).unwrap();
     let (ka, kb) = tokio::join!(serve_and_fetch(a), serve_and_fetch(b));
     assert_eq!(ka, kb, "the same seed derives the same home key");
 }
@@ -274,7 +274,7 @@ fn client_and_relay_agree_on_the_ack_input() {
     let env = vec![5u8; 40];
     let token = [7u8; 32];
     assert_eq!(
-        pamp_relay::ack_input(&home_id, 9, &env, 12345, &token),
+        stillpost_relay::ack_input(&home_id, 9, &env, 12345, &token),
         stillpost_client::ack_input(&home_id, 9, &env, 12345, &token),
         "the two ack_input implementations drifted"
     );

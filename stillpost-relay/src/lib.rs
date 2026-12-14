@@ -19,7 +19,7 @@
 //! legacy relay for the client, then copies bytes both ways without reading
 //! them, so SPT/1 and SPT/1.1 clients keep their live delivery. The
 //! upstream may be `http://`, `ws://`, `https://` or `wss://`; a private CA
-//! for a development relay goes in `PAMP_LEGACY_CA` (PEM file).
+//! for a development relay goes in `STILLPOST_LEGACY_CA` (PEM file).
 //!
 //! The store is in memory. The home holds capability hashes, mailbox
 //! tokens, envelope sizes and times. It never holds an account, a
@@ -865,22 +865,22 @@ trait Tunnel: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Tunnel for T {}
 
 /// Builds the TLS client configuration. Public roots always apply; a
-/// development relay's own certificate is added from `PAMP_LEGACY_CA`.
+/// development relay's own certificate is added from `STILLPOST_LEGACY_CA`.
 fn tls_config() -> Result<rustls::ClientConfig, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Ok(path) = std::env::var("PAMP_LEGACY_CA") {
-        let pem = std::fs::read(&path).map_err(|e| format!("PAMP_LEGACY_CA {path}: {e}"))?;
+    if let Ok(path) = std::env::var("STILLPOST_LEGACY_CA") {
+        let pem = std::fs::read(&path).map_err(|e| format!("STILLPOST_LEGACY_CA {path}: {e}"))?;
         let mut added = 0usize;
         for cert in rustls_pemfile::certs(&mut std::io::BufReader::new(&pem[..])) {
-            let cert = cert.map_err(|e| format!("PAMP_LEGACY_CA {path}: {e}"))?;
+            let cert = cert.map_err(|e| format!("STILLPOST_LEGACY_CA {path}: {e}"))?;
             roots
                 .add(cert)
-                .map_err(|e| format!("PAMP_LEGACY_CA {path}: {e}"))?;
+                .map_err(|e| format!("STILLPOST_LEGACY_CA {path}: {e}"))?;
             added += 1;
         }
         if added == 0 {
-            return Err(format!("PAMP_LEGACY_CA {path}: no certificates"));
+            return Err(format!("STILLPOST_LEGACY_CA {path}: no certificates"));
         }
     }
     let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -1072,15 +1072,15 @@ async fn legacy(State(relay): State<std::sync::Arc<Relay>>, req: Request) -> Res
             headers.push((name.to_string(), value.to_string()));
         }
     }
-    let body = match axum::body::to_bytes(req.into_body(), 16 << 20).await {
+    // The legacy relay caps bodies at 16 MiB and answers 413 itself; the
+    // proxy admits a little more so that answer is the legacy relay's own.
+    let body = match axum::body::to_bytes(req.into_body(), LEGACY_BODY_CEILING).await {
         Ok(body) => body,
         Err(_) => return (StatusCode::BAD_REQUEST, "request body too large").into_response(),
     };
     let url = format!("{base}{path}");
     let sent = tokio::task::spawn_blocking(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(30))
-            .build();
+        let agent = ureq::AgentBuilder::new().timeout(LEGACY_TIMEOUT).build();
         let mut call = agent.request(&method, &url);
         for (name, value) in &headers {
             call = call.set(name, value);
@@ -1101,16 +1101,26 @@ async fn legacy(State(relay): State<std::sync::Arc<Relay>>, req: Request) -> Res
     };
     let mut out = axum::body::Body::from(body).into_response();
     *out.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    // Append, never overwrite: repeated headers (Set-Cookie, Vary) must
+    // reach the client as the legacy relay sent them.
     for (name, value) in headers {
         if let (Ok(name), Ok(value)) = (
             axum::http::HeaderName::from_bytes(name.as_bytes()),
             header::HeaderValue::from_bytes(&value),
         ) {
-            out.headers_mut().insert(name, value);
+            out.headers_mut().append(name, value);
         }
     }
     out
 }
+
+/// The legacy relay's body cap (16 MiB) plus headroom, so oversized
+/// bodies get the legacy relay's own 413.
+const LEGACY_BODY_CEILING: usize = (16 << 20) + (64 << 10);
+
+/// The legacy relay's read and idle timeouts are two minutes; the proxy
+/// waits a little longer so it never cuts off a call the relay accepts.
+const LEGACY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
 
 #[cfg(test)]
 mod tests {
@@ -1249,15 +1259,19 @@ mod tests {
 fn collect(response: ureq::Response) -> (u16, Vec<(String, Vec<u8>)>, Vec<u8>) {
     let status = response.status();
     let mut headers = Vec::new();
-    for name in response.headers_names() {
-        if let Some(value) = response.header(&name) {
-            if matches!(
-                name.as_str(),
-                "content-length" | "transfer-encoding" | "connection"
-            ) {
-                continue;
-            }
-            headers.push((name, value.as_bytes().to_vec()));
+    let mut names = response.headers_names();
+    names.sort();
+    names.dedup();
+    for name in names {
+        if matches!(
+            name.as_str(),
+            "content-length" | "transfer-encoding" | "connection"
+        ) {
+            continue;
+        }
+        // Every value of a repeated header, in order.
+        for value in response.all(&name) {
+            headers.push((name.clone(), value.as_bytes().to_vec()));
         }
     }
     let mut body = Vec::new();

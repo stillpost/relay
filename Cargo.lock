@@ -1674,29 +1674,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pamp-relay"
-version = "0.4.0"
-dependencies = [
- "axum",
- "base64",
- "futures-util",
- "hex",
- "http",
- "hyper",
- "hyper-util",
- "pamp",
- "rustls",
- "rustls-pemfile",
- "sha2 0.11.3",
- "stillpost-client",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "ureq",
- "webpki-roots 1.0.12",
-]
-
-[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2475,6 +2452,29 @@ dependencies = [
  "tokio",
  "ureq",
  "webrtc",
+]
+
+[[package]]
+name = "stillpost-relay"
+version = "0.5.0"
+dependencies = [
+ "axum",
+ "base64",
+ "futures-util",
+ "hex",
+ "http",
+ "hyper",
+ "hyper-util",
+ "pamp",
+ "rustls",
+ "rustls-pemfile",
+ "sha2 0.11.3",
+ "stillpost-client",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "ureq",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

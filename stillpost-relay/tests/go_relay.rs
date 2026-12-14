@@ -4,7 +4,7 @@
 //!
 //! ```sh
 //! PAMP_TEST_LEGACY_UPSTREAM=https://localhost:18443 \
-//! PAMP_LEGACY_CA=/tmp/sptdata/tls-cert.pem \
+//! STILLPOST_LEGACY_CA=/tmp/sptdata/tls-cert.pem \
 //!   cargo test --test go_relay -- --ignored --nocapture
 //! ```
 
@@ -19,7 +19,7 @@ async fn stream_through_tls_go_relay() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let relay = pamp_relay::Relay::new().with_legacy(upstream);
+    let relay = stillpost_relay::Relay::new().with_legacy(upstream);
     tokio::spawn(async move { axum::serve(listener, relay.router()).await.unwrap() });
 
     let request = http::Request::builder()

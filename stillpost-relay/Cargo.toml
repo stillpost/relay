@@ -1,11 +1,11 @@
 [package]
-name = "pamp-relay"
-version = "0.4.0"
+name = "stillpost-relay"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MPL-2.0"
-description = "Reference relay for the Private Asynchronous Messaging Protocol (PAMP)."
-repository = "https://github.com/stillpost/pamp-relay"
+description = "The Stillpost relay: the PAMP reference relay, fronting the legacy SPT/1 and SPT/1.1 relay."
+repository = "https://github.com/stillpost/relay"
 readme = "README.md"
 
 [dependencies]

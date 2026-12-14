@@ -1,4 +1,4 @@
 [workspace]
-members = ["pamp-relay"]
+members = ["stillpost-relay"]
 resolver = "2"
 
