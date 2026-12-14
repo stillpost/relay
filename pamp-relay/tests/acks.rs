@@ -53,7 +53,10 @@ async fn post(url: &str, op: &str, auth: Option<[u8; 32]>, body: Vec<u8>) -> (u1
         let mut call =
             ureq::post(&format!("{url}/pamp/v1/{op}")).set("Content-Type", "application/cbor");
         if let Some(cap) = &auth {
-            call = call.set("Authorization", &format!("PAMP {}", URL_SAFE_NO_PAD.encode(cap)));
+            call = call.set(
+                "Authorization",
+                &format!("PAMP {}", URL_SAFE_NO_PAD.encode(cap)),
+            );
         }
         match call.send_bytes(&body) {
             Ok(response) => read(response),
@@ -194,7 +197,13 @@ async fn deposit_ack_is_signed_and_verifies() {
 
     // First deposit: a fresh sequence and a verifiable signature.
     let body = vec![9u8; 100];
-    let (code, raw) = post(&url, "deposit", Some(sender), deposit_body(token, body.clone())).await;
+    let (code, raw) = post(
+        &url,
+        "deposit",
+        Some(sender),
+        deposit_body(token, body.clone()),
+    )
+    .await;
     assert_eq!(code, 200);
     let ack = decode(&raw).expect("ack is CBOR");
     assert_eq!(map_field(&ack, 1), Value::Uint(1), "first seq is 1");
@@ -210,7 +219,13 @@ async fn deposit_ack_is_signed_and_verifies() {
     verify_ack(&pk, &home_id, 1, &body, &token, &sig);
 
     // Re-deposit of the same body: same sequence, still signed.
-    let (code, raw) = post(&url, "deposit", Some(sender), deposit_body(token, body.clone())).await;
+    let (code, raw) = post(
+        &url,
+        "deposit",
+        Some(sender),
+        deposit_body(token, body.clone()),
+    )
+    .await;
     assert_eq!(code, 200);
     let again = decode(&raw).expect("ack is CBOR");
     assert_eq!(map_field(&again, 1), Value::Uint(1), "dedup keeps seq 1");

@@ -406,9 +406,9 @@ fn capability_issue(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result
                 mailbox.devices.insert(hash, expiry);
                 return Ok(Value::Map(Vec::new()));
             }
-            let mailbox = boxes.get_mut(&token).ok_or_else(|| {
-                Failure::invalid("capability does not match this mailbox")
-            })?;
+            let mailbox = boxes
+                .get_mut(&token)
+                .ok_or_else(|| Failure::invalid("capability does not match this mailbox"))?;
             match mailbox.devices.get(&dev_hash) {
                 Some(&exp) if live(exp, now) => {}
                 _ => return Err(Failure::invalid("capability does not match this mailbox")),
@@ -659,7 +659,10 @@ fn push_subscribe(relay: &Relay, headers: &HeaderMap, value: &Value) -> Result<V
     if let Ok(mut pushes) = relay.pushes.lock() {
         pushes.insert(token.to_vec(), endpoint.as_bytes().to_vec());
     }
-    Ok(Value::Map(vec![(Value::Uint(1), Value::Bytes(token.to_vec()))]))
+    Ok(Value::Map(vec![(
+        Value::Uint(1),
+        Value::Bytes(token.to_vec()),
+    )]))
 }
 
 fn fits_class(len: usize, class: u64) -> bool {
@@ -1100,8 +1103,20 @@ mod tests {
             ]))
             .unwrap()
         };
-        dispatch(&relay, "capability-issue", &hdr(dev), &issue(2, cap_hash(&dev))).unwrap();
-        dispatch(&relay, "capability-issue", &hdr(dev), &issue(1, cap_hash(&snd))).unwrap();
+        dispatch(
+            &relay,
+            "capability-issue",
+            &hdr(dev),
+            &issue(2, cap_hash(&dev)),
+        )
+        .unwrap();
+        dispatch(
+            &relay,
+            "capability-issue",
+            &hdr(dev),
+            &issue(1, cap_hash(&snd)),
+        )
+        .unwrap();
         let dep = DepositRequest {
             mailbox_token: token,
             capability: None,
@@ -1128,7 +1143,10 @@ mod tests {
                 .unwrap(),
             _ => panic!(),
         };
-        match entries { Value::Array(a) => assert_eq!(a.len(), 1), _ => panic!() };
+        match entries {
+            Value::Array(a) => assert_eq!(a.len(), 1),
+            _ => panic!(),
+        };
         let ackbody = encode(&Value::Map(vec![
             (Value::Uint(1), Value::Bytes(token.to_vec())),
             (Value::Uint(3), Value::Uint(1)),

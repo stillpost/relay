@@ -54,7 +54,10 @@ async fn post(
         let mut call =
             ureq::post(&format!("{url}/pamp/v1/{op}")).set("Content-Type", "application/cbor");
         if let Some(cap) = &auth {
-            call = call.set("Authorization", &format!("PAMP {}", URL_SAFE_NO_PAD.encode(cap)));
+            call = call.set(
+                "Authorization",
+                &format!("PAMP {}", URL_SAFE_NO_PAD.encode(cap)),
+            );
         }
         let response = match call.send_bytes(&body) {
             Ok(response) => response,
@@ -156,7 +159,13 @@ async fn the_relay_contract_over_http() {
 
     // Deposit: sequence 1, a signature, and the time bucket.
     let body = vec![5u8; 100];
-    let (code, _, raw) = post(&url, "deposit", Some(sender), deposit_body(token, body.clone())).await;
+    let (code, _, raw) = post(
+        &url,
+        "deposit",
+        Some(sender),
+        deposit_body(token, body.clone()),
+    )
+    .await;
     assert_eq!(code, 200);
     let ack = decode(&raw).expect("ack is CBOR");
     assert_eq!(map_field(&ack, 1), Value::Uint(1));
@@ -170,7 +179,13 @@ async fn the_relay_contract_over_http() {
     }
 
     // A byte-identical re-deposit keeps the sequence.
-    let (code, _, raw) = post(&url, "deposit", Some(sender), deposit_body(token, body.clone())).await;
+    let (code, _, raw) = post(
+        &url,
+        "deposit",
+        Some(sender),
+        deposit_body(token, body.clone()),
+    )
+    .await;
     assert_eq!(code, 200);
     let again = decode(&raw).unwrap();
     assert_eq!(map_field(&again, 1), Value::Uint(1), "dedupe keeps seq 1");
