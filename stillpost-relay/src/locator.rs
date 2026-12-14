@@ -214,7 +214,7 @@ impl LocatorLog {
         }
         // The proof field is the log's to fill; whatever the publisher
         // put there is dropped (locator draft, "Signing").
-        record.kt_proof = empty_proof(0);
+        record.kt_proof = log_proof(0, &[]);
         let merge_at = now.saturating_add(self.merge_delay);
         // Durable first: the index entry and the new pending queue (the
         // withdrawn record gone, this one added), then memory.
@@ -319,7 +319,7 @@ impl LocatorLog {
         let mut record = self.records[index as usize].clone();
         let size = head.head.size;
         if !req.include_proof {
-            record.kt_proof = empty_proof(size);
+            record.kt_proof = log_proof(size, &head.sig);
             return Ok(record);
         }
         let path = self
@@ -360,13 +360,17 @@ impl LocatorLog {
     }
 }
 
-fn empty_proof(size: u64) -> KtProof {
+/// The proof shape of a record not yet in the log: the placeholder
+/// pamp pins (`kt-proof`'s witness list is `[1* bytes]`, so it holds
+/// one empty entry). The home signs the head itself, so the merged
+/// record carries the home's own signature as its single witness.
+fn log_proof(size: u64, head_sig: &[u8]) -> KtProof {
     KtProof {
         tree_size: size,
         inclusion: Vec::new(),
         consistency: Vec::new(),
         vrf_output: Vec::new(),
-        witness_sigs: Vec::new(),
+        witness_sigs: vec![head_sig.to_vec()],
         vrf_proof: Vec::new(),
     }
 }

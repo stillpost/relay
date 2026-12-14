@@ -434,12 +434,24 @@ async fn locator_operations_map_onto_the_error_registry() {
     assert_eq!(code_of(&raw), Value::Uint(9));
 
     // A structurally valid record with no valid signature: proof-invalid.
+    // Every field is shaped as the strict decoder demands, so the
+    // refusal lands on signature verification, not on decoding.
     let (_, root_pk) = pamp::crypto::root_keygen().unwrap();
     let account_id = pamp::crypto::account_id(&root_pk).unwrap();
+    let device_id = [0x22u8; 16];
+    let sig_pk = {
+        let (dev_sk, dev_pk) = pamp::crypto::device_sig_keygen().unwrap();
+        let _ = dev_sk;
+        dev_pk.to_bytes()
+    };
+    let kem_pk = pamp::HybridKemPk {
+        pk_x: [0x44; 56],
+        pk_ml: vec![0x44; 1568],
+    };
     let record = pamp::LocatorRecord {
         account_id,
         version: 1,
-        devices: vec![[0x22; 16]],
+        devices: vec![device_id],
         homes: vec![pamp::HomeEntry {
             url: url.clone(),
             home_id: [0x33; 32],
@@ -448,30 +460,29 @@ async fn locator_operations_map_onto_the_error_registry() {
             intro_mailbox_token: [0x3a; 32],
         }],
         intro_key: pamp::IntroKey {
-            intro_kem_pk: pamp::HybridKemPk {
-                pk_x: [0x44; 56],
-                pk_ml: vec![0x44; 1568],
-            },
+            intro_kem_pk: kem_pk.clone(),
             one_time: Vec::new(),
         },
         contact_token: [0x55; 32],
         issued_at: 1_700_000_000,
-        root_sig: vec![0x66; 100],
-        kt_proof: pamp::KtProof {
-            tree_size: 0,
-            inclusion: Vec::new(),
-            consistency: Vec::new(),
-            vrf_output: Vec::new(),
-            witness_sigs: Vec::new(),
-            vrf_proof: Vec::new(),
-        },
+        root_sig: vec![0x66; 4741],
+        kt_proof: pamp::KtProof::placeholder(),
         roster: pamp::Roster {
             account_id,
             version: 1,
-            devices: Vec::new(),
-            root_sig: vec![0x77; 100],
+            devices: vec![pamp::DeviceEntry {
+                device_id,
+                sig_pk,
+                kem_pk,
+                lease_start: 0,
+                lease_end: 0,
+                role: 1,
+                status: 1,
+            }],
+            root_sig: vec![0x77; 4741],
             signer: 0,
             signer_device: None,
+            custody: None,
         },
         signer: 0,
         signer_device: None,
