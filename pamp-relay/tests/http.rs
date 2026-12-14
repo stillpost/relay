@@ -399,3 +399,108 @@ async fn message_over_http_with_the_client_library() {
 
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// The locator operations answer with the relay error registry (relay
+/// cddl `relay-error-code`): an unknown label or token is 9, a record
+/// that does not verify is 7, and a body that is not CBOR-typed is 12.
+#[tokio::test(flavor = "multi_thread")]
+async fn locator_operations_map_onto_the_error_registry() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, pamp_relay::Relay::new().router())
+            .await
+            .unwrap();
+    });
+    let url = format!("http://{addr}");
+    let code_of = |raw: &[u8]| map_field(&decode(raw).unwrap(), 1);
+
+    let get = pamp::LocatorGetRequest {
+        label: [3u8; 32],
+        include_proof: true,
+        known_size: None,
+    };
+    let (status, _, raw) = post(&url, "locator-get", None, encode(&get.to_value()).unwrap()).await;
+    assert_eq!(status, 404);
+    assert_eq!(code_of(&raw), Value::Uint(9));
+
+    let resolve = encode(&Value::Map(vec![(
+        Value::Uint(1),
+        Value::Bytes(vec![4u8; 32]),
+    )]))
+    .unwrap();
+    let (status, _, raw) = post(&url, "locator-resolve", None, resolve).await;
+    assert_eq!(status, 404);
+    assert_eq!(code_of(&raw), Value::Uint(9));
+
+    // A structurally valid record with no valid signature: proof-invalid.
+    let (_, root_pk) = pamp::crypto::root_keygen().unwrap();
+    let account_id = pamp::crypto::account_id(&root_pk).unwrap();
+    let record = pamp::LocatorRecord {
+        account_id,
+        version: 1,
+        devices: vec![[0x22; 16]],
+        homes: vec![pamp::HomeEntry {
+            url: url.clone(),
+            home_id: [0x33; 32],
+            bearer_profile: 1,
+            turn_url: String::new(),
+            intro_mailbox_token: [0x3a; 32],
+        }],
+        intro_key: pamp::IntroKey {
+            intro_kem_pk: pamp::HybridKemPk {
+                pk_x: [0x44; 56],
+                pk_ml: vec![0x44; 1568],
+            },
+            one_time: Vec::new(),
+        },
+        contact_token: [0x55; 32],
+        issued_at: 1_700_000_000,
+        root_sig: vec![0x66; 100],
+        kt_proof: pamp::KtProof {
+            tree_size: 0,
+            inclusion: Vec::new(),
+            consistency: Vec::new(),
+            vrf_output: Vec::new(),
+            witness_sigs: Vec::new(),
+            vrf_proof: Vec::new(),
+        },
+        roster: pamp::Roster {
+            account_id,
+            version: 1,
+            devices: Vec::new(),
+            root_sig: vec![0x77; 100],
+            signer: 0,
+            signer_device: None,
+        },
+        signer: 0,
+        signer_device: None,
+        effective_time: None,
+        root_pk: root_pk.to_bytes(),
+        token_salt: [0x88; 16],
+    };
+    let publish = encode(&Value::Map(vec![(Value::Uint(1), record.to_value())])).unwrap();
+    let (status, _, raw) = post(&url, "locator-publish", None, publish).await;
+    assert_eq!(status, 400);
+    assert_eq!(code_of(&raw), Value::Uint(7));
+
+    // Not CBOR-typed: unsupported-media-type, code 12.
+    let target = format!("{url}/pamp/v1/locator-get");
+    let raw = tokio::task::spawn_blocking(move || {
+        let response = match ureq::post(&target)
+            .set("Content-Type", "application/json")
+            .send_bytes(b"{}")
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => panic!("request failed: {e}"),
+        };
+        assert_eq!(response.status(), 415);
+        let mut raw = Vec::new();
+        response.into_reader().read_to_end(&mut raw).unwrap();
+        raw
+    })
+    .await
+    .unwrap();
+    assert_eq!(code_of(&raw), Value::Uint(12));
+}

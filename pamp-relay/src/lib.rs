@@ -5,9 +5,10 @@
 //! and the single-use hop form), deposit with signed time-bucketed
 //! acknowledgements, fetch, per-device ack, mailbox-delete and
 //! push-subscribe over deterministic CBOR. `prekey-count` is reserved
-//! and answers `not_found`; locator operations answer `not_found`
-//! until key transparency lands; `onion-forward` (op 12) is not
-//! implemented yet, though its single-use hop hashes can be registered.
+//! and answers `not_found`. The locator operations front an in-process
+//! key transparency log (see the `locator` module). `onion-forward`
+//! (op 12) is not implemented yet, though its single-use hop hashes can
+//! be registered.
 //!
 //! Everything outside `/pamp` is forwarded to the legacy SPT/1 and SPT/1.1
 //! relay at `--legacy-upstream`, including `/v1/control`, `/v1/stream` and
@@ -23,6 +24,8 @@
 //! The store is in memory. The home holds capability hashes, mailbox
 //! tokens, envelope sizes and times. It never holds an account, a
 //! root key, a capability or plaintext.
+
+pub mod locator;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -117,6 +120,8 @@ pub struct Relay {
     /// Base URL of the legacy SPT relay. `None` disables the fallback.
     legacy: Option<String>,
     home: HomeKey,
+    /// The key transparency log this home fronts.
+    kt: Mutex<locator::LocatorLog>,
 }
 
 impl Relay {
@@ -135,6 +140,14 @@ impl Relay {
     pub fn with_home_key(mut self, seed: &[u8]) -> Result<Self, String> {
         self.home = HomeKey::from_seed(seed)?;
         Ok(self)
+    }
+
+    /// Sets the log's merge delay in seconds (locator draft, "Merge
+    /// delay"; default 24 hours). Zero merges at publish, which tests
+    /// and single-operator development use.
+    pub fn with_merge_delay(mut self, seconds: u64) -> Self {
+        self.kt = Mutex::new(locator::LocatorLog::new(seconds));
+        self
     }
 
     /// Builds the HTTP router. PAMP paths go to this crate; every other
@@ -157,6 +170,7 @@ impl Default for Relay {
             hops: Mutex::new(HashMap::new()),
             legacy: None,
             home: HomeKey::generate(),
+            kt: Mutex::new(locator::LocatorLog::default()),
         }
     }
 }
@@ -211,8 +225,11 @@ const ERR_CAPABILITY_MISSING: u64 = 1;
 const ERR_CAPABILITY_INVALID: u64 = 2;
 const ERR_TOO_LARGE: u64 = 3;
 const ERR_SIZE_MISMATCH: u64 = 4;
+const ERR_PROOF_INVALID: u64 = 7;
+const ERR_VERSION_STALE: u64 = 8;
 const ERR_NOT_FOUND: u64 = 9;
 const ERR_INTERNAL: u64 = 10;
+const ERR_UNSUPPORTED_MEDIA_TYPE: u64 = 12;
 
 fn problem(f: Failure) -> Response {
     let body = RelayError {
@@ -277,7 +294,7 @@ fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result
     if !is_cbor(headers) {
         return Err(Failure::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            ERR_CAPABILITY_INVALID,
+            ERR_UNSUPPORTED_MEDIA_TYPE,
             "unsupported_media_type",
             "Content-Type must be application/cbor",
         ));
@@ -296,18 +313,9 @@ fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result
             "not_found",
             "prekey-count is reserved in this revision",
         )),
-        "locator-get" | "locator-resolve" => Err(Failure::new(
-            StatusCode::NOT_FOUND,
-            ERR_NOT_FOUND,
-            "not_found",
-            "no locator record for this label",
-        )),
-        "locator-publish" => Err(Failure::new(
-            StatusCode::NOT_IMPLEMENTED,
-            ERR_INTERNAL,
-            "internal",
-            "key transparency is not implemented yet",
-        )),
+        "locator-get" => locator_get(relay, &value),
+        "locator-resolve" => locator_resolve(relay, &value),
+        "locator-publish" => locator_publish(relay, &value),
         "push-subscribe" => push_subscribe(relay, headers, &value),
         _ => Err(Failure::new(
             StatusCode::NOT_FOUND,
@@ -316,6 +324,67 @@ fn dispatch(relay: &Relay, op: &str, headers: &HeaderMap, body: &[u8]) -> Result
             format!("unknown operation {op}"),
         )),
     }
+}
+
+fn locator_failure(e: locator::LocatorError) -> Failure {
+    use locator::LocatorError as E;
+    match e {
+        E::Invalid(d) => Failure::new(
+            StatusCode::BAD_REQUEST,
+            ERR_PROOF_INVALID,
+            "proof_invalid",
+            d,
+        ),
+        E::Stale => Failure::new(
+            StatusCode::CONFLICT,
+            ERR_VERSION_STALE,
+            "version_stale",
+            "the locator version is not above every version seen",
+        ),
+        E::NotFound => Failure::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            "not_found",
+            "no locator record for this label or token",
+        ),
+        E::Malformed(d) => Failure::invalid(d),
+    }
+}
+
+fn lock_kt(relay: &Relay) -> Result<std::sync::MutexGuard<'_, locator::LocatorLog>, Failure> {
+    relay
+        .kt
+        .lock()
+        .map_err(|_| Failure::internal("the log lock is poisoned"))
+}
+
+/// locator-get (relay draft): the record in effect, its proof, the
+/// signed head, and any staged update.
+fn locator_get(relay: &Relay, value: &Value) -> Result<Value, Failure> {
+    let req =
+        pamp::LocatorGetRequest::from_value(value).map_err(|e| Failure::invalid(e.to_string()))?;
+    let resp = lock_kt(relay)?
+        .get(&req, now_secs(), &relay.home.sk)
+        .map_err(locator_failure)?;
+    Ok(resp.to_value())
+}
+
+/// locator-resolve (relay draft): contact token to label.
+fn locator_resolve(relay: &Relay, value: &Value) -> Result<Value, Failure> {
+    let token = locator::resolve_token(value).map_err(locator_failure)?;
+    let resp = lock_kt(relay)?
+        .resolve(&token, now_secs(), &relay.home.sk)
+        .map_err(locator_failure)?;
+    Ok(resp.to_value())
+}
+
+/// locator-publish (relay draft): commit a signed record to the log.
+fn locator_publish(relay: &Relay, value: &Value) -> Result<Value, Failure> {
+    let record = locator::publish_record(value).map_err(locator_failure)?;
+    let resp = lock_kt(relay)?
+        .publish(record, now_secs())
+        .map_err(locator_failure)?;
+    Ok(resp.to_value())
 }
 
 fn is_cbor(headers: &HeaderMap) -> bool {

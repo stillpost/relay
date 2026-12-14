@@ -11,9 +11,14 @@ This is the first slice. It implements:
 - `deposit`, `fetch`, `ack`, `prekey-count`, `mailbox-delete`
 - `push-subscribe` (returns a wake-up token; sends no wake-up yet)
 
-`locator-get` and `locator-resolve` answer `not_found`, and
-`locator-publish` answers 501, until key transparency lands. The store is
-in memory and empty after a restart.
+`locator-publish`, `locator-resolve` and `locator-get` front an
+in-process key transparency log: an append-only Merkle log with heads
+signed by the home key, inclusion and consistency proofs, the 24-hour
+merge delay (`Relay::with_merge_delay` changes it), and staged updates
+served as pending until they take effect. The home is its own single
+witness, and labels are a plain hash until the drafts select the VRF;
+the wire forms the -00 CDDL leaves open are pinned in `pamp::kt`. The
+store, log included, is in memory and empty after a restart.
 
 Every path outside `/pamp` is forwarded to the legacy SPT/1 and SPT/1.1
 relay named by `PAMP_LEGACY_UPSTREAM`, so older clients keep the same
