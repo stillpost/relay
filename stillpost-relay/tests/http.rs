@@ -376,12 +376,18 @@ async fn message_over_http_with_the_client_library() {
     let bob_id = bob.account_id().unwrap();
     let intro = [7u8; 64];
     let psk = [0u8; 32];
-    alice.open_session(&bob_id, &intro, &psk).unwrap();
-    bob.open_session(&alice_id, &intro, &psk).unwrap();
+    alice
+        .open_session(&bob.as_peer().unwrap(), &intro, &psk)
+        .unwrap();
+    bob.open_session(&alice.as_peer().unwrap(), &intro, &psk)
+        .unwrap();
 
     let transport = HttpTransport::new(&url);
-    bob.register_session_mailbox(&alice_id, &transport).unwrap();
-    let cap = bob.issue_deposit_capability(&alice_id, &transport).unwrap();
+    bob.register_session_mailbox(&alice.as_peer().unwrap(), &transport)
+        .unwrap();
+    let cap = bob
+        .issue_deposit_capability(&alice.as_peer().unwrap(), &transport)
+        .unwrap();
 
     let ack = alice
         .send_text(&bob_id, "hello over http", &transport, &cap)
