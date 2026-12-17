@@ -7,7 +7,8 @@ use stillpost_relay::Relay;
 
 /// Operator commands, run beside the server against the same store:
 ///
-///   stillpost-relay canary              sign a canary for now
+///   stillpost-relay canary              sign a canary for now (chained onto
+///                                       the last one)
 ///   stillpost-relay disclose TOKEN...   sign a seizure disclosure (hex)
 ///   stillpost-relay canary-age          is the canary due? (exit 1 when it
 ///                                       is older than PAMP_CANARY_MAX_HOURS,
@@ -48,14 +49,28 @@ fn operator(command: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Er
             "canary: bucket {signed_bucket}, {age_min} min old ({:.1} h of {max})",
             age_min as f64 / 60.0
         );
-        if age_min > max * 60 {
+        if max == 0 || age_min > max * 60 {
             eprintln!("the canary is due: sign a fresh one with `stillpost-relay canary`");
             std::process::exit(1);
         }
         return Ok(());
     }
     let statement = match command {
-        "canary" => pamp::Statement::Canary { bucket },
+        "canary" => {
+            // Each canary chains onto the one before it (pinned for -01):
+            // its sequence, and a hash of the previous signed statement.
+            // A client that has seen a chained canary refuses an
+            // unchained one, so a seizure cannot step back down.
+            let (sequence, previous) = match relay.latest_canary().and_then(|c| c.canary_mark()) {
+                Some((n, h)) => (n + 1, h),
+                None => (1, [0u8; 32]),
+            };
+            pamp::Statement::Canary {
+                bucket,
+                sequence,
+                previous,
+            }
+        }
         _ => {
             if rest.is_empty() {
                 return Err("disclose needs at least one mailbox token (hex)".into());

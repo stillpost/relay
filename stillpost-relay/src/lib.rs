@@ -356,6 +356,14 @@ impl Relay {
         Ok(signed)
     }
 
+    /// The latest signed canary, if one is applied: the operator command
+    /// chains the next one onto it, and `canary-age` reads its bucket.
+    pub fn latest_canary(&self) -> Option<pamp::SignedStatement> {
+        let statements = self.statements.lock().ok()?;
+        let raw = statements.canary.as_ref()?;
+        pamp::SignedStatement::decode(raw).ok()
+    }
+
     /// The latest canary's time bucket, if one is applied: for
     /// `stillpost-relay canary-age`, which reminds the operator and
     /// never signs (a canary signed without a person at the controls
@@ -365,7 +373,7 @@ impl Relay {
         let raw = statements.canary.as_ref()?;
         let signed = pamp::SignedStatement::decode(raw).ok()?;
         match signed.statement {
-            pamp::Statement::Canary { bucket } => Some(bucket),
+            pamp::Statement::Canary { bucket, .. } => Some(bucket),
             _ => None,
         }
     }

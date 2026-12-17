@@ -1696,9 +1696,9 @@ dependencies = [
 
 [[package]]
 name = "pamp"
-version = "1.0.10-draft00"
+version = "1.0.11-draft00"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a078aa4b93c94337a3a02b547cc9b141ef2d87a389b5db9798cc1178b0ff54e"
+checksum = "ace350bb0746b177e66015aacb4f4c48d758a63145c74bcc1331a9986d663ef2"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",
@@ -2491,9 +2491,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stillpost-client"
-version = "0.25.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acc272ce5d4b05e8bf8b8341995294fc3b498d7058495f18df0d7a792b26ecd"
+checksum = "726b10e7c4ff493da0b6235dc4bd19db61c4fab768fd3c37f56b677a1b88af8d"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64",
@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "stillpost-relay"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "axum",
  "base64",

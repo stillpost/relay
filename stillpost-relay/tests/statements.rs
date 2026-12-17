@@ -146,6 +146,8 @@ async fn the_canary_is_signed_served_and_checkable() {
     relay
         .publish_statement(Statement::Canary {
             bucket: now_bucket(),
+            sequence: 1,
+            previous: [0u8; 32],
         })
         .unwrap();
     let url = start(relay).await;
@@ -223,6 +225,8 @@ async fn operator_statements_reach_the_running_home_and_burn_mailboxes() {
     operator
         .publish_statement(Statement::Canary {
             bucket: now_bucket(),
+            sequence: 1,
+            previous: [0u8; 32],
         })
         .unwrap();
     operator
