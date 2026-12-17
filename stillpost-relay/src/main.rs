@@ -9,6 +9,10 @@ use stillpost_relay::Relay;
 ///
 ///   stillpost-relay canary              sign a canary for now
 ///   stillpost-relay disclose TOKEN...   sign a seizure disclosure (hex)
+///   stillpost-relay canary-age          is the canary due? (exit 1 when it
+///                                       is older than PAMP_CANARY_MAX_HOURS,
+///                                       36 by default; signs nothing, so a
+///                                       cron may run it to page the operator)
 ///
 /// Both need PAMP_HOME_KEY and PAMP_STORE. The running server picks the
 /// statement up within a minute. A canary is the operator's statement
@@ -27,6 +31,29 @@ fn operator(command: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Er
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs()
         / 60;
+    if command == "canary-age" {
+        // A reminder only: it reports and exits, and never signs. A
+        // canary signed by a timer keeps looking fresh after compulsion,
+        // which is exactly what it exists to make visible.
+        let max: u64 = std::env::var("PAMP_CANARY_MAX_HOURS")
+            .ok()
+            .and_then(|h| h.parse().ok())
+            .unwrap_or(36);
+        let Some(signed_bucket) = relay.canary_bucket() else {
+            eprintln!("no canary yet: sign one with `stillpost-relay canary`");
+            std::process::exit(1);
+        };
+        let age_min = bucket.saturating_sub(signed_bucket);
+        println!(
+            "canary: bucket {signed_bucket}, {age_min} min old ({:.1} h of {max})",
+            age_min as f64 / 60.0
+        );
+        if age_min > max * 60 {
+            eprintln!("the canary is due: sign a fresh one with `stillpost-relay canary`");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let statement = match command {
         "canary" => pamp::Statement::Canary { bucket },
         _ => {
@@ -55,7 +82,7 @@ fn operator(command: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Er
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(cmd @ ("canary" | "disclose")) = args.get(1).map(String::as_str) {
+    if let Some(cmd @ ("canary" | "disclose" | "canary-age")) = args.get(1).map(String::as_str) {
         return operator(cmd, &args[2..]);
     }
     let addr = args

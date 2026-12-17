@@ -356,6 +356,20 @@ impl Relay {
         Ok(signed)
     }
 
+    /// The latest canary's time bucket, if one is applied: for
+    /// `stillpost-relay canary-age`, which reminds the operator and
+    /// never signs (a canary signed without a person at the controls
+    /// means nothing).
+    pub fn canary_bucket(&self) -> Option<u64> {
+        let statements = self.statements.lock().ok()?;
+        let raw = statements.canary.as_ref()?;
+        let signed = pamp::SignedStatement::decode(raw).ok()?;
+        match signed.statement {
+            pamp::Statement::Canary { bucket } => Some(bucket),
+            _ => None,
+        }
+    }
+
     /// Applies statements the store holds past the last one applied.
     fn apply_statements(&self) -> Result<(), Failure> {
         let Some(store) = &self.store else {
