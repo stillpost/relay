@@ -14,6 +14,12 @@ use stillpost_relay::Relay;
 ///                                       is older than PAMP_CANARY_MAX_HOURS,
 ///                                       36 by default; signs nothing, so a
 ///                                       cron may run it to page the operator)
+///   stillpost-relay canary-keygen FILE  make the operator's canary key (keep
+///                                       it off the server; print its public)
+///   stillpost-relay canary-sign --key FILE [--chain-from HEX] [--bucket N]
+///                                       sign a canary offline and print it
+///   stillpost-relay canary-submit HEX   store one signed canary on the server
+///                                       (PAMP_CANARY_KEY is its public key)
 ///
 /// Both need PAMP_HOME_KEY and PAMP_STORE. The running server picks the
 /// statement up within a minute. A canary is the operator's statement
@@ -23,15 +29,36 @@ fn operator(command: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Er
     let seed = std::env::var("PAMP_HOME_KEY").map_err(|_| "PAMP_HOME_KEY is required")?;
     let seed = hex::decode(seed.trim()).map_err(|e| format!("PAMP_HOME_KEY is not hex: {e}"))?;
     let path = std::env::var("PAMP_STORE").map_err(|_| "PAMP_STORE is required")?;
-    let relay = Relay::new()
+    let mut relay = Relay::new()
         .with_home_key(&seed)
-        .map_err(|e| format!("PAMP_HOME_KEY: {e}"))?
+        .map_err(|e| format!("PAMP_HOME_KEY: {e}"))?;
+    // The operator's canary public key, when this home uses one: a
+    // stored canary is verified under it.
+    if let Ok(hex) = std::env::var("PAMP_CANARY_KEY") {
+        let pk = pamp::crypto::RootPublicKey::from_bytes(
+            &hex::decode(hex.trim()).map_err(|e| format!("PAMP_CANARY_KEY: {e}"))?,
+        )
+        .map_err(|e| format!("PAMP_CANARY_KEY: {e}"))?;
+        relay = relay.with_canary_key(pk);
+    }
+    let relay = relay
         .with_store(&path)
         .map_err(|e| format!("PAMP_STORE {path}: {e}"))?;
     let bucket = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs()
         / 60;
+    if command == "canary-submit" {
+        let hex = rest
+            .first()
+            .ok_or("canary-submit takes the signed canary as hex")?;
+        let raw = hex::decode(hex.trim())?;
+        let (seq, h) = relay
+            .accept_signed_canary(&raw)
+            .map_err(|e| e.to_string())?;
+        println!("stored canary {seq} ({})", hex::encode(h));
+        return Ok(());
+    }
     if command == "canary-age" {
         // A reminder only: it reports and exits, and never signs. A
         // canary signed by a timer keeps looking fresh after compulsion,
@@ -97,8 +124,13 @@ fn operator(command: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Er
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(cmd @ ("canary" | "disclose" | "canary-age")) = args.get(1).map(String::as_str) {
-        return operator(cmd, &args[2..]);
+    match args.get(1).map(String::as_str) {
+        Some("canary-keygen") => return canary_keygen(args.get(2).map(String::as_str)),
+        Some("canary-sign") => return canary_sign(&args[2..]),
+        Some(cmd @ ("canary" | "disclose" | "canary-age" | "canary-submit")) => {
+            return operator(cmd, &args[2..]);
+        }
+        _ => {}
     }
     let addr = args
         .get(1)
@@ -139,6 +171,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         relay = relay.with_retention(days * 24 * 3600);
         println!("  retention: {days} to {} days", days * 2);
     }
+    if let Ok(hex) = std::env::var("PAMP_CANARY_KEY") {
+        let pk = pamp::crypto::RootPublicKey::from_bytes(
+            &hex::decode(hex.trim()).map_err(|e| format!("PAMP_CANARY_KEY: {e}"))?,
+        )
+        .map_err(|e| format!("PAMP_CANARY_KEY: {e}"))?;
+        relay = relay.with_canary_key(pk);
+        println!("  canary key: the operator's (sign offline: canary-sign, canary-submit)");
+    }
     if let Ok(url) = std::env::var("PAMP_PUBLIC_URL") {
         println!("  hop record: {url}");
         relay = relay.with_public_url(url);
@@ -168,4 +208,75 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Makes the operator's canary key: a fresh hybrid root key, its seed written
+/// to FILE (mode 0600) and its public half printed. The file stays off the
+/// server: with it, a signed canary can be made; without it, a seized server
+/// cannot.
+fn canary_keygen(file: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let path = file.unwrap_or("canary.key");
+    let mut seed = [0u8; 153];
+    getrandom::fill(&mut seed).map_err(|e| e.to_string())?;
+    let sk = pamp::crypto::RootSecretKey::from_seed(&seed)?;
+    std::fs::write(path, format!("{}\n", hex::encode(seed)))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    println!("canary key written to {path} (keep it off the server)");
+    println!("PAMP_CANARY_KEY={}", hex::encode(sk.public().to_bytes()));
+    Ok(())
+}
+
+/// Signs a canary offline: `--key FILE` (from canary-keygen),
+/// `--chain-from HEX` (the last signed canary, for its sequence and hash;
+/// omit for the first) and `--bucket N` (default now). Prints the signed
+/// canary hex, to give to canary-submit.
+fn canary_sign(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut key = None;
+    let mut chain = None;
+    let mut bucket = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        / 60;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--key" => key = it.next().cloned(),
+            "--chain-from" => chain = it.next().cloned(),
+            "--bucket" => {
+                bucket = it
+                    .next()
+                    .ok_or("--bucket takes a time bucket (Unix minutes)")?
+                    .parse()?
+            }
+            other => return Err(format!("unknown argument {other}").into()),
+        }
+    }
+    let path = key.ok_or("canary-sign needs --key FILE")?;
+    let seed = hex::decode(std::fs::read_to_string(&path)?.trim())?;
+    let sk = pamp::crypto::RootSecretKey::from_seed(&seed)?;
+    let (sequence, previous) = match chain {
+        Some(h) => {
+            let raw = hex::decode(h.trim())?;
+            let last = pamp::SignedStatement::decode(&raw)?;
+            let (seq, hash) = last
+                .canary_mark()
+                .ok_or("the canary named by --chain-from is unchained")?;
+            (seq + 1, hash)
+        }
+        None => (1, [0u8; 32]),
+    };
+    let signed = pamp::SignedStatement::sign(
+        pamp::Statement::Canary {
+            bucket,
+            sequence,
+            previous,
+        },
+        &sk,
+    )?;
+    println!("{}", hex::encode(signed.encode()?));
+    Ok(())
 }

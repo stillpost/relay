@@ -145,6 +145,10 @@ pub struct Relay {
     /// Base URL of the legacy SPT relay. `None` disables the fallback.
     legacy: Option<String>,
     home: HomeKey,
+    /// The operator's canary key, public half only (PAMP_CANARY_KEY):
+    /// when set, canaries must be signed by it, offline, and this home
+    /// cannot sign one itself.
+    canary_pk: Option<pamp::crypto::RootPublicKey>,
     /// The key transparency log this home fronts.
     kt: Mutex<locator::LocatorLog>,
     /// Write-through persistence; `None` keeps everything in memory.
@@ -219,6 +223,48 @@ impl Relay {
 
     /// Requests per source address per minute for `onion-forward` and
     /// hop-form `capability-issue` (default 60).
+    /// Verifies canaries against the operator's key instead of this
+    /// home's (pinned for -01): the key stays off the server, so a
+    /// seizure cannot produce a fresh canary.
+    pub fn with_canary_key(mut self, pk: pamp::crypto::RootPublicKey) -> Self {
+        self.canary_pk = Some(pk);
+        self
+    }
+
+    /// The key canaries must verify under: the operator's when set,
+    /// else this home's.
+    pub fn canary_key(&self) -> Option<&pamp::crypto::RootPublicKey> {
+        self.canary_pk.as_ref()
+    }
+
+    /// Takes an already-signed canary (from `canary-sign` on the
+    /// operator's machine), verifies it under the canary key and the
+    /// chain against the last one, and stores it. Returns its chain mark.
+    pub fn accept_signed_canary(&self, raw: &[u8]) -> Result<(u64, [u8; 32]), String> {
+        let signed = pamp::SignedStatement::decode(raw).map_err(|e| e.to_string())?;
+        if !matches!(signed.statement, pamp::Statement::Canary { .. }) {
+            return Err("not a canary".into());
+        }
+        let pk = self
+            .canary_key()
+            .ok_or_else(|| "PAMP_CANARY_KEY is not set".to_string())?;
+        signed
+            .verify(pk)
+            .map_err(|e| format!("the canary does not verify under the canary key: {e}"))?;
+        let last = self.latest_canary().and_then(|c| c.canary_mark());
+        signed.canary_follows(last).map_err(|e| e.to_string())?;
+        let mark = signed
+            .canary_mark()
+            .ok_or_else(|| "a chained canary has a sequence".to_string())?;
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| "PAMP_STORE is required".to_string())?;
+        store.put_statement(1, raw).map_err(|e| e.0.to_string())?;
+        self.apply_statements().map_err(|f| f.detail)?;
+        Ok(mark)
+    }
+
     pub fn with_rate_limit(mut self, per_minute: u32) -> Self {
         self.rate_per_minute = per_minute.max(1);
         self
@@ -337,6 +383,12 @@ impl Relay {
     /// canaries on its own would keep signing under compulsion, which
     /// is exactly what a canary must not do.
     pub fn publish_statement(&self, statement: pamp::Statement) -> Result<Vec<u8>, String> {
+        if self.canary_pk.is_some() && matches!(statement, pamp::Statement::Canary { .. }) {
+            return Err(
+                "this home's canary is signed by the operator's key: use canary-sign and canary-submit"
+                    .into(),
+            );
+        }
         let kind = match statement {
             pamp::Statement::Canary { .. } => 1,
             pamp::Statement::Seizure { .. } => 2,
@@ -404,6 +456,22 @@ impl Relay {
     fn apply_one(&self, kind: u64, signed: &[u8]) -> Result<(), Failure> {
         let parsed =
             pamp::SignedStatement::decode(signed).map_err(|e| Failure::internal(e.to_string()))?;
+        // A canary must verify under the canary key (the operator's when
+        // set), a disclosure under this home's key.
+        let home_pk = || {
+            pamp::crypto::RootPublicKey::from_bytes(&self.home.pk)
+                .map_err(|e| Failure::internal(e.to_string()))
+        };
+        let key = match parsed.statement {
+            pamp::Statement::Canary { .. } => match &self.canary_pk {
+                Some(pk) => pk.clone(),
+                None => home_pk()?,
+            },
+            pamp::Statement::Seizure { .. } => home_pk()?,
+        };
+        parsed
+            .verify(&key)
+            .map_err(|e| Failure::internal(format!("a stored statement does not verify: {e}")))?;
         if let pamp::Statement::Seizure { tokens, .. } = &parsed.statement {
             let mut boxes = self
                 .mailboxes
@@ -523,6 +591,7 @@ impl Default for Relay {
             home: HomeKey::generate(),
             kt: Mutex::new(locator::LocatorLog::default()),
             store: None,
+            canary_pk: None,
             statements: Mutex::new(Statements::default()),
             retention: DEFAULT_RETENTION_SECS,
             last_sweep: Mutex::new(now_secs()),
