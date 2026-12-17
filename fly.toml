@@ -13,7 +13,7 @@ primary_region = "sin"
   app = """\
     -plaintext \
     -trust-proxy-ip \
-    -base-url=https://stillpost.dev \
+    -base-url=https://relay.stillpost.dev \
     -rp-id=stillpost.dev \
     -transfer-quota=768MiB \
     -turn-listen=fly-global-services:3478 \
